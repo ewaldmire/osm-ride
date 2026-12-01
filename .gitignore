@@ -11,3 +11,6 @@ app/build/
 app/release/
 *.apk
 *.aab
+
+# local dev dependencies (pip --target)
+linux-client/.dev-deps/

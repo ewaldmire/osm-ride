@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <style>
+    html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: #202830; }
+    #scene { position: absolute; top: 0; bottom: 0; width: 100%; }
+  </style>
+</head>
+<body>
+<div id="scene"></div>
+<script type="importmap">
+  {"imports": {"three": "https://unpkg.com/three@0.169.0/build/three.module.js"}}
+</script>
+<script type="module">
+  import * as THREE from 'three';
+  import { Sky } from 'https://unpkg.com/three@0.169.0/examples/jsm/objects/Sky.js';
+
+  // Deliberately bare-bones geometry only - no terrain, buildings, or road texture. The route's
+  // SHAPE (turns, distance, elevation) is real, pulled from an actual completed ride; everything
+  // you see here is our own placeholder art on top of it, not any reproduction of Zwift's actual
+  // world. See zoffline-client/README.md and the linux-client ride-screen plan this file was
+  // built against for why.
+
+  // Positions arrive in zoffline's own native world units (effectively centimeters, judging by
+  // their magnitude) - scaling down to meters keeps the scene at a sane size for Three.js's
+  // default camera/clipping settings.
+  const WORLD_SCALE = 0.01;
+  const ROAD_WIDTH_M = 4;
+
+  let recenterOffset = null; // {x, z} - set once, from the route's own bounding-box center
+
+  function toSceneUnits(x, yAltitude, z) {
+    if (recenterOffset === null) {
+      return [x * WORLD_SCALE, yAltitude * WORLD_SCALE, z * WORLD_SCALE];
+    }
+    return [(x - recenterOffset.x) * WORLD_SCALE, yAltitude * WORLD_SCALE, (z - recenterOffset.z) * WORLD_SCALE];
+  }
+
+  const scene = new THREE.Scene();
+  scene.fog = new THREE.Fog(0xbfd9e8, 50, 400);
+
+  // Three.js's own built-in physically-based sky (MIT, three.js examples) - an open, original
+  // rendering, not any reproduction of Zwift's own sky/environment art.
+  const sky = new Sky();
+  sky.scale.setScalar(450000);
+  scene.add(sky);
+  const skyUniforms = sky.material.uniforms;
+  skyUniforms['turbidity'].value = 8;
+  skyUniforms['rayleigh'].value = 1.5;
+  skyUniforms['mieCoefficient'].value = 0.005;
+  skyUniforms['mieDirectionalG'].value = 0.8;
+  const sunPosition = new THREE.Vector3();
+  const sunPhi = THREE.MathUtils.degToRad(90 - 35); // ~35 degrees elevation - mid-afternoon
+  const sunTheta = THREE.MathUtils.degToRad(180);
+  sunPosition.setFromSphericalCoords(1, sunPhi, sunTheta);
+  skyUniforms['sunPosition'].value.copy(sunPosition);
+
+  const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 2000);
+  camera.position.set(0, 8, 15);
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.setPixelRatio(window.devicePixelRatio || 1);
+  // The Sky shader outputs HDR-ish values - without tone mapping the upper sky blows out to
+  // flat white instead of a soft gradient (this is the standard pairing three.js's own Sky
+  // example uses, not a style choice specific to this scene).
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 0.5;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  document.getElementById('scene').appendChild(renderer.domElement);
+
+  window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  });
+
+  scene.add(new THREE.AmbientLight(0xffffff, 0.6));
+  const sunLight = new THREE.DirectionalLight(0xffffff, 0.8);
+  sunLight.position.copy(sunPosition).multiplyScalar(300);
+  sunLight.castShadow = true;
+  // A directional light's shadow camera is an orthographic box, not a radius - sized to cover
+  // riders near the origin (post-recenter) without wasting shadow-map resolution on empty space.
+  sunLight.shadow.camera.left = -60;
+  sunLight.shadow.camera.right = 60;
+  sunLight.shadow.camera.top = 60;
+  sunLight.shadow.camera.bottom = -60;
+  sunLight.shadow.camera.near = 1;
+  sunLight.shadow.camera.far = 1000;
+  sunLight.shadow.mapSize.set(2048, 2048);
+  scene.add(sunLight);
+  scene.add(sunLight.target); // target must be in the scene graph for its matrix to update
+  // The shadow camera has to follow the rider (it's a fixed box, not infinite) - done in
+  // updateSelf() below, right alongside the chase camera that already tracks position.
+  window._sunLight = sunLight;
+
+  // Plain flat ground plane - not a recreation of Watopia's actual terrain, just a neutral
+  // surface for the road ribbon and riders to sit on. A procedurally-drawn (not downloaded)
+  // two-tone grid gives it a sense of scale/motion instead of looking like a flat, textureless
+  // void - cheap to generate, no external asset or license to track.
+  const groundCanvas = document.createElement('canvas');
+  groundCanvas.width = groundCanvas.height = 64;
+  const gctx = groundCanvas.getContext('2d');
+  gctx.fillStyle = '#4a7c3c';
+  gctx.fillRect(0, 0, 64, 64);
+  gctx.fillStyle = '#44753a';
+  gctx.fillRect(0, 0, 32, 32);
+  gctx.fillRect(32, 32, 32, 32);
+  const groundTexture = new THREE.CanvasTexture(groundCanvas);
+  groundTexture.wrapS = groundTexture.wrapT = THREE.RepeatWrapping;
+  groundTexture.repeat.set(400, 400); // 4000-unit plane / 10-unit tiles
+  groundTexture.magFilter = THREE.NearestFilter; // crisp tile edges, not a blurry smear
+
+  const ground = new THREE.Mesh(
+    new THREE.PlaneGeometry(4000, 4000),
+    new THREE.MeshLambertMaterial({ map: groundTexture })
+  );
+  ground.rotation.x = -Math.PI / 2;
+  ground.position.y = -0.05; // just under the road ribbon, to avoid z-fighting
+  ground.receiveShadow = true;
+  scene.add(ground);
+
+  let roadMesh = null;
+  let centerLineMesh = null;
+
+  function ribbonGeometry(leftPts, rightPts, n) {
+    const vertices = [];
+    const indices = [];
+    for (let i = 0; i < n; i++) {
+      vertices.push(leftPts[i * 3], leftPts[i * 3 + 1], leftPts[i * 3 + 2]);
+      vertices.push(rightPts[i * 3], rightPts[i * 3 + 1], rightPts[i * 3 + 2]);
+    }
+    for (let i = 0; i < n - 1; i++) {
+      const a = i * 2, b = i * 2 + 1, c = i * 2 + 2, d = i * 2 + 3;
+      indices.push(a, b, c, b, d, c);
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+    geometry.setIndex(indices);
+    geometry.computeVertexNormals();
+    return geometry;
+  }
+
+  function buildRoadRibbon(points) {
+    // points: array of [x, yAltitude, z] in RAW world units (pre-scale/pre-recenter).
+    if (points.length < 2) return;
+
+    const cx = points.reduce((s, p) => s + p[0], 0) / points.length;
+    const cz = points.reduce((s, p) => s + p[2], 0) / points.length;
+    recenterOffset = { x: cx, z: cz };
+
+    const scaled = points.map(p => toSceneUnits(p[0], p[1], p[2]));
+
+    const left = [];
+    const right = [];
+    const centerLeft = [];
+    const centerRight = [];
+    const CENTER_LINE_WIDTH_M = 0.25;
+    for (let i = 0; i < scaled.length; i++) {
+      const prev = scaled[Math.max(0, i - 1)];
+      const next = scaled[Math.min(scaled.length - 1, i + 1)];
+      const dx = next[0] - prev[0];
+      const dz = next[2] - prev[2];
+      const len = Math.hypot(dx, dz) || 1;
+      // perpendicular to travel direction, in the XZ plane
+      const nx = -dz / len;
+      const nz = dx / len;
+      const [x, y, z] = scaled[i];
+      left.push(x + nx * ROAD_WIDTH_M / 2, y + 0.02, z + nz * ROAD_WIDTH_M / 2);
+      right.push(x - nx * ROAD_WIDTH_M / 2, y + 0.02, z - nz * ROAD_WIDTH_M / 2);
+      // A thin stripe straddling the centerline, raised slightly above the road surface to
+      // avoid z-fighting - the same ribbon trick as the road itself, just narrower.
+      centerLeft.push(x + nx * CENTER_LINE_WIDTH_M / 2, y + 0.03, z + nz * CENTER_LINE_WIDTH_M / 2);
+      centerRight.push(x - nx * CENTER_LINE_WIDTH_M / 2, y + 0.03, z - nz * CENTER_LINE_WIDTH_M / 2);
+    }
+
+    if (roadMesh) scene.remove(roadMesh);
+    roadMesh = new THREE.Mesh(
+      ribbonGeometry(left, right, scaled.length),
+      new THREE.MeshLambertMaterial({ color: 0x3a3a3a, side: THREE.DoubleSide })
+    );
+    roadMesh.receiveShadow = true;
+    scene.add(roadMesh);
+
+    if (centerLineMesh) scene.remove(centerLineMesh);
+    centerLineMesh = new THREE.Mesh(
+      ribbonGeometry(centerLeft, centerRight, scaled.length),
+      new THREE.MeshBasicMaterial({ color: 0xe8d840, side: THREE.DoubleSide })
+    );
+    scene.add(centerLineMesh);
+
+    // Rough initial camera placement at the route's start, so the scene isn't empty before the
+    // first real updateSelf() call.
+    camera.position.set(scaled[0][0], scaled[0][1] + 8, scaled[0][2] + 15);
+    camera.lookAt(scaled[0][0], scaled[0][1] + 1, scaled[0][2]);
+  }
+
+  window.setRoute = function (points) {
+    buildRoadRibbon(points);
+  };
+
+  function makeRiderMesh(color) {
+    const capsule = new THREE.Mesh(
+      new THREE.CapsuleGeometry(0.4, 1.2, 4, 8),
+      new THREE.MeshLambertMaterial({ color })
+    );
+    capsule.position.y = 1.0;
+    capsule.castShadow = true;
+    scene.add(capsule);
+    return capsule;
+  }
+
+  const SELF_COLOR = 0x3388ff;
+  const OTHER_COLOR = 0xff6633;
+
+  const selfMesh = makeRiderMesh(SELF_COLOR);
+  let selfPrevPos = null;
+  let selfFacing = 0; // radians, around Y
+
+  const otherMeshes = new Map(); // rider_id -> mesh
+
+  window.updateSelf = function (x, yAltitude, z) {
+    const [sx, sy, sz] = toSceneUnits(x, yAltitude, z);
+    if (selfPrevPos) {
+      const dx = sx - selfPrevPos[0];
+      const dz = sz - selfPrevPos[2];
+      if (Math.hypot(dx, dz) > 0.01) {
+        selfFacing = Math.atan2(dx, dz);
+      }
+    }
+    selfPrevPos = [sx, sy, sz];
+    selfMesh.position.set(sx, sy + 1.0, sz);
+    selfMesh.rotation.y = selfFacing;
+
+    // Third-person chase camera: trail behind and above, looking slightly ahead of the rider.
+    const behindDist = 9, upDist = 4;
+    const camX = sx - Math.sin(selfFacing) * behindDist;
+    const camZ = sz - Math.cos(selfFacing) * behindDist;
+    camera.position.set(camX, sy + upDist, camZ);
+    camera.lookAt(sx, sy + 1.5, sz);
+
+    // Keep the sun's shadow box centered on the rider - it's a fixed-size orthographic box
+    // (see sunLight.shadow.camera above), not an infinite shadow caster, so it has to follow.
+    const sun = window._sunLight;
+    const sunOffset = sun.position.clone().sub(sun.target.position);
+    sun.target.position.set(sx, sy, sz);
+    sun.position.copy(sun.target.position).add(sunOffset);
+  };
+
+  window.updateOthers = function (riders) {
+    const seen = new Set();
+    for (const r of riders) {
+      seen.add(r.id);
+      let mesh = otherMeshes.get(r.id);
+      if (!mesh) {
+        mesh = makeRiderMesh(OTHER_COLOR);
+        otherMeshes.set(r.id, mesh);
+      }
+      const [ox, oy, oz] = toSceneUnits(r.x, r.y_altitude, r.z);
+      mesh.position.set(ox, oy + 1.0, oz);
+    }
+    for (const [id, mesh] of otherMeshes) {
+      if (!seen.has(id)) {
+        scene.remove(mesh);
+        otherMeshes.delete(id);
+      }
+    }
+  };
+
+  function animate() {
+    requestAnimationFrame(animate);
+    renderer.render(scene, camera);
+  }
+  animate();
+
+  if (window.webkit && window.webkit.messageHandlers.pageReady) {
+    window.webkit.messageHandlers.pageReady.postMessage('ready');
+  }
+</script>
+</body>
+</html>

@@ -7,5 +7,10 @@
 bleak>=1.0
 fitparse>=1.2
 
+# osm_ride_linux/zwift/ - the zoffline (zwift-offline) live protocol client (auth, AES-GCM
+# packet framing, TCP/UDP channels) - see osm_ride_linux/zwift/README.md.
+protobuf>=5.0
+pycryptodome>=3.20
+
 # Dev/test only
 pytest>=8.0

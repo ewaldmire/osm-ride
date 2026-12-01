@@ -1,0 +1,203 @@
+"""Drives one live zoffline ride: connects, opens the TCP/UDP channels, then on every tick
+advances along an XyzRoute by real distance (so the position is on the actual recorded road),
+sends it as this rider's live PlayerState, and reports back both our own position and any nearby
+riders' positions - the live data a 3D ride view needs.
+
+All the networking here is blocking (requests/socket), not asyncio-native, so it's meant to be
+run as a single long-lived coroutine via osm_ride_linux.util.async_bridge.AsyncBridge, with each
+blocking step wrapped in asyncio.to_thread. `on_tick` is called after every tick - including from
+the background thread - so GTK callers must marshal it themselves (e.g. via GLib.idle_add), the
+same pattern AsyncBridge.submit()'s own on_done/on_error use.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import math
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+from .proto import udp_node_msgs_pb2
+from .session import ZofflineSession
+from .tcp_channel import open_tcp_hello
+from .udp_channel import UdpChannel
+from .xyz_route import XyzRoute
+
+# zoffline's own clock is NOT unix epoch - it's ms since 2014-10-22T15:34:35Z
+# (int((time.time()-1414016075)*1000), baked into zoffline's own world_time()). Sending real
+# unix-epoch ms here would satisfy the online-registration check by accident but defeat the
+# server's 30s staleness sweep forever (see zoffline-client/README.md "Fixed bugs worth
+# knowing about" for how that was found and confirmed live).
+ZOFFLINE_EPOCH_OFFSET = 1414016075
+
+
+@dataclass
+class OtherRider:
+    rider_id: int
+    x: float
+    y_altitude: float
+    z: float
+
+
+@dataclass
+class RideTick:
+    distance_m: float
+    x: float
+    y_altitude: float
+    z: float
+    speed_kmh: float
+    others: list[OtherRider] = field(default_factory=list)
+
+
+class RideDriver:
+    def __init__(
+        self,
+        base_url: str,
+        username: str,
+        password: str,
+        first_name: str,
+        last_name: str,
+        route: XyzRoute | None = None,
+        speed_kmh: float = 28.0,
+        tcp_port_override: int | None = None,
+        tick_seconds: float = 1.0,
+        start_distance_m: float = 0.0,
+        reverse: bool = False,
+    ) -> None:
+        self.base_url = base_url
+        self.username = username
+        self.password = password
+        self.first_name = first_name
+        self.last_name = last_name
+        self.route = route or XyzRoute()
+        self.speed_kmh = speed_kmh
+        self.tcp_port_override = tcp_port_override
+        self.tick_seconds = tick_seconds
+        self.start_distance_m = start_distance_m
+        # The ghost recording our route data comes from was captured riding forward (no
+        # "/reverse" subfolder in zoffline's own storage path for it - save_ghost() only adds
+        # that when is_forward(state) is false) - but every screenshot tonight has shown "Seafoam
+        # Circuit REVERSE" on the minimap. Negating distance before the route lookup (Python's
+        # modulo wraps a negative dividend into [0, total_distance) automatically) walks our
+        # forward-recorded points backward, matching the direction actually being ridden.
+        self.reverse = reverse
+        self._stop = False
+
+    def stop(self) -> None:
+        self._stop = True
+
+    async def run(self, on_tick: Callable[[RideTick], None]) -> None:
+        session = ZofflineSession(self.base_url, self.username, self.password)
+        await asyncio.to_thread(session.signup, self.first_name, self.last_name)
+        await asyncio.to_thread(session.connect)
+
+        tcp_sock, hello_ack = await asyncio.to_thread(open_tcp_hello, session, self.tcp_port_override)
+        udp_port = 3024 if self.tcp_port_override else hello_ack.udp_config.relay_addresses[0].port
+        udp = UdpChannel(session, session.tcp_host, udp_port)
+
+        try:
+            distance_m = self.start_distance_m
+            # The server's UDP handler gates its *entire* online-registration block on
+            # `if state.roadTime:` - leaving this at its protobuf default of 0 means every
+            # packet is silently accepted (a valid ServerToClient reply still comes back) but
+            # never added to `online{}`, so the rider never appears anywhere live. Found by
+            # confirming the same send/recv round-trip standalone worked (got a reply) while
+            # the live aggregate playerCount stayed 0 - the packet was fine, just never
+            # registered.
+            #
+            # roadTime encodes POSITION along the road (a time-equivalent of distance, used by
+            # the real client to compute "+X:XX ahead/behind" gaps between riders - is_ahead()
+            # in zoffline's own source compares two riders' roadTime directly), not elapsed
+            # wall-clock time since the ride started. The original approach incremented it by a
+            # fixed amount per tick regardless of speed - fine for just registering online, but
+            # it meant every bot (started at the same moment, ticking at the same rate) had
+            # nearly identical roadTime no matter how far they'd actually ridden, so the real
+            # client showed a static, near-identical gap for all twelve instead of one that
+            # diverged with their very different speeds. Tying it directly to actual distance
+            # (via an arbitrary but consistent 10 m/s reference pace) makes the gap reflect real
+            # position instead of time-since-connected.
+            ROAD_TIME_REFERENCE_MPS = 10.0
+            while not self._stop:
+                lookup_distance = -distance_m if self.reverse else distance_m
+                x, y_altitude, z = self.route.at(lookup_distance)
+
+                state = udp_node_msgs_pb2.PlayerState()
+                state.id = session.player_id
+                state.distance = int(distance_m)
+                state.roadTime = int(distance_m / ROAD_TIME_REFERENCE_MPS * 100)
+                road_fields = None
+                if self.route.has_road_fields and not self.reverse:
+                    # The real client's own road-relative values from the user's recording, at
+                    # this distance. Before this, bots sent a made-up roadTime starting at 0 and
+                    # INCREASING, while the real ride's roadTime starts ~560,000 and DECREASES
+                    # (wrapping once per lap) - i.e. bots claimed to be at a different spot on
+                    # road 201, moving the opposite way - plus roadPosition=0 and heading=0.
+                    road_fields = self.route.road_state_at(lookup_distance)
+                    state.roadTime = road_fields[0]
+                # The server computes "nearby riders" relative to whichever state
+                # `state.watchingRiderId` points at (standalone.py's `watching_state`), not this
+                # rider's own position - a spectator/follow-camera feature. Left unset (0), it
+                # resolves to no state at all, and nearby_distance(None, ...) always returns
+                # False - so nobody is ever "nearby" to a client that never sets this. Setting it
+                # to our own id is "watching myself", i.e. normal riding.
+                state.watchingRiderId = session.player_id
+                # These four fields (f19, world, route, aux3) are copied VERBATIM from a real
+                # PlayerState sample in the Seafoam Circuit ghost recording (the actual Zwift
+                # client's own values for this exact road), not reconstructed by guessing bit
+                # layouts - found by reading zoffline-client/storage/1/ghosts/.../*.bin directly.
+                # get_course(state) = (f19 & 0xff0000) >> 16 must be 6 (Watopia) for
+                # nearby_distance() to even consider two riders before checking distance - our
+                # bots previously left f19 at 0, so they could never be "nearby" to a real client
+                # on Watopia (course 6), even though bots matched each other by the coincidence
+                # of 0 == 0. `world` and `route`/`aux3` (road_id) also didn't match the real
+                # client's own values, which may matter for the real client's own 3D rendering
+                # even though the server's broadcast-inclusion check doesn't care about them.
+                state.f19 = 393299
+                state.world = 6
+                state.route = -249285615
+                state.aux3 = 16828703
+                if road_fields is not None:
+                    state.f19 = road_fields[2]
+                    state.aux3 = road_fields[3]
+                    state.heading = road_fields[4]
+                # Units are mm per hour - checked against the user's recording, where the
+                # field is ~3.6M per m/s of real progress. The old km/h*1e6/3.6 was 3.6x low.
+                state.speed = int(self.speed_kmh * 1_000_000)
+                state.x = x
+                state.y_altitude = y_altitude
+                state.z = z
+                # Interpolated from the real recording (see XyzRoute.road_position_at). Tried
+                # scaling this dramatically with distance instead (a test, since the real
+                # recorded values only vary ~2.6% across the whole 12km route) - confirmed worse
+                # (user's own words: "that was regressive") - reverted back to the real values.
+                state.roadPosition = self.route.road_position_at(lookup_distance)
+                if road_fields is not None:
+                    state.roadPosition = road_fields[1]
+                # Never set before - defaults to 0, which is exactly what drives both the
+                # w/kg readout AND the leg-pedaling animation in the real client, so bots
+                # looked like they were coasting motionless. Rough, not physically precise,
+                # but enough for both to read as "someone is actually riding this."
+                cadence_rpm = 85 + math.sin(distance_m / 20.0) * 5
+                state.cadenceUHz = int((cadence_rpm / 60) * 1_000_000)
+                state.power = int(self.speed_kmh * 6 + math.sin(distance_m / 15.0) * 10)
+
+                world_time_ms = int((time.time() - ZOFFLINE_EPOCH_OFFSET) * 1000)
+                await asyncio.to_thread(udp.send_state, state, world_time_ms)
+                resp = await asyncio.to_thread(udp.try_recv)
+
+                others = []
+                if resp is not None:
+                    for s in resp.states:
+                        if s.id == session.player_id:
+                            continue
+                        others.append(OtherRider(rider_id=s.id, x=s.x, y_altitude=s.y_altitude, z=s.z))
+
+                on_tick(RideTick(distance_m=distance_m, x=x, y_altitude=y_altitude, z=z,
+                                  speed_kmh=self.speed_kmh, others=others))
+
+                await asyncio.sleep(self.tick_seconds)
+                distance_m += self.speed_kmh * 1000 / 3600 * self.tick_seconds
+        finally:
+            udp.close()
+            tcp_sock.close()

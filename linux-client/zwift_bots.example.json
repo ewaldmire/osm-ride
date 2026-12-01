@@ -1,0 +1,16 @@
+[
+  {
+    "username": "thor@zoffline.local",
+    "password": "change-me",
+    "first_name": "Thor",
+    "last_name": "Odinson",
+    "speed_kmh": 28.0
+  },
+  {
+    "username": "ironman@zoffline.local",
+    "password": "change-me",
+    "first_name": "Tony",
+    "last_name": "Stark",
+    "speed_kmh": 45.0
+  }
+]
