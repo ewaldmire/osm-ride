@@ -151,3 +151,31 @@ class XyzRoute:
         """The raw (x, y_altitude, z) points, in order - for drawing the full path mesh
         once rather than sampling it point by point."""
         return [(x, y, z) for _d, x, y, z, _rp in self.points]
+
+
+class WorldRoute:
+    """A ride3d world's route (ride3d/worlds/<name>/route.json: points in metres, 1 m apart)
+    presented with the same interface RideDriver uses for XyzRoute. Positions go to zoffline
+    in centimetres of the world's own local frame, so a Godot client on the same world maps
+    them straight back. No real-Zwift road fields: these worlds don't exist in Zwift."""
+
+    has_road_fields = False
+
+    def __init__(self, json_path: str | Path) -> None:
+        data = json.loads(Path(json_path).read_text())
+        self.points = data["points"]
+        self.total_distance = float(data["lap_length"])
+
+    def at(self, distance_m: float) -> tuple[float, float, float]:
+        n = len(self.points)
+        d = distance_m % self.total_distance
+        i = int(d) % n
+        t = d - int(d)
+        a, b = self.points[i], self.points[(i + 1) % n]
+        return tuple((a[k] + (b[k] - a[k]) * t) * 100.0 for k in range(3))
+
+    def road_position_at(self, distance_m: float) -> int:
+        return 0
+
+    def road_state_at(self, distance_m: float):
+        raise NotImplementedError

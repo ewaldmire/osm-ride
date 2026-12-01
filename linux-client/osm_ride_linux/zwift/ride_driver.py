@@ -38,6 +38,9 @@ class OtherRider:
     x: float
     y_altitude: float
     z: float
+    distance_m: float = 0.0
+    power: int = 0
+    speed_kmh: float = 0.0
 
 
 @dataclass
@@ -64,7 +67,14 @@ class RideDriver:
         tick_seconds: float = 1.0,
         start_distance_m: float = 0.0,
         reverse: bool = False,
+        course: int | None = None,
+        position_source: Callable[[], tuple[float, float, int, float]] | None = None,
     ) -> None:
+        """course: override the course id sent to zoffline (0-255; e.g. 250 for our own
+        Central Park world - riders only see others on the same course).
+        position_source: if given, called every tick for (distance_m, speed_kmh, power_w,
+        cadence_rpm) instead of riding at a fixed speed - used by the Godot bridge to send
+        the real player's position."""
         self.base_url = base_url
         self.username = username
         self.password = password
@@ -82,6 +92,8 @@ class RideDriver:
         # modulo wraps a negative dividend into [0, total_distance) automatically) walks our
         # forward-recorded points backward, matching the direction actually being ridden.
         self.reverse = reverse
+        self.course = course
+        self.position_source = position_source
         self._stop = False
 
     def stop(self) -> None:
@@ -98,6 +110,7 @@ class RideDriver:
 
         try:
             distance_m = self.start_distance_m
+            seen: dict[int, tuple[float, OtherRider]] = {}
             # The server's UDP handler gates its *entire* online-registration block on
             # `if state.roadTime:` - leaving this at its protobuf default of 0 means every
             # packet is silently accepted (a valid ServerToClient reply still comes back) but
@@ -119,6 +132,9 @@ class RideDriver:
             # position instead of time-since-connected.
             ROAD_TIME_REFERENCE_MPS = 10.0
             while not self._stop:
+                ext = self.position_source() if self.position_source else None
+                if ext is not None:
+                    distance_m, self.speed_kmh = ext[0], ext[1]
                 lookup_distance = -distance_m if self.reverse else distance_m
                 x, y_altitude, z = self.route.at(lookup_distance)
 
@@ -157,6 +173,12 @@ class RideDriver:
                 state.world = 6
                 state.route = -249285615
                 state.aux3 = 16828703
+                if self.course is not None:
+                    # course id lives in bits 16-23 of f19; bit 2 = riding forward
+                    state.f19 = (393299 & ~0xFF0000) | ((self.course & 0xFF) << 16) | 0x4
+                    state.world = self.course
+                    state.route = 0
+                    state.roadTime = max(1, state.roadTime)   # 0 means "not riding" to zoffline
                 if road_fields is not None:
                     state.f19 = road_fields[2]
                     state.aux3 = road_fields[3]
@@ -181,23 +203,42 @@ class RideDriver:
                 cadence_rpm = 85 + math.sin(distance_m / 20.0) * 5
                 state.cadenceUHz = int((cadence_rpm / 60) * 1_000_000)
                 state.power = int(self.speed_kmh * 6 + math.sin(distance_m / 15.0) * 10)
+                if ext is not None:
+                    state.power = int(ext[2])
+                    state.cadenceUHz = int((ext[3] / 60) * 1_000_000)
 
                 world_time_ms = int((time.time() - ZOFFLINE_EPOCH_OFFSET) * 1000)
                 await asyncio.to_thread(udp.send_state, state, world_time_ms)
+                # Each server packet carries only some riders, so drain everything waiting and
+                # remember riders for a few seconds - reading one packet per tick made the
+                # visible set flicker (bots reported 1-3 of 3 others, the player sometimes 0).
+                prev_timeout = udp.sock.gettimeout()
+                udp.sock.settimeout(min(prev_timeout or 0.3, 0.3))
                 resp = await asyncio.to_thread(udp.try_recv)
-
-                others = []
-                if resp is not None:
-                    for s in resp.states:
-                        if s.id == session.player_id:
-                            continue
-                        others.append(OtherRider(rider_id=s.id, x=s.x, y_altitude=s.y_altitude, z=s.z))
+                udp.sock.settimeout(0.005)
+                now = time.time()
+                try:
+                    for _ in range(32):
+                        if resp is None:
+                            break
+                        for s in resp.states:
+                            if s.id != session.player_id:
+                                seen[s.id] = (now, OtherRider(rider_id=s.id, x=s.x, y_altitude=s.y_altitude, z=s.z,
+                                                              distance_m=float(s.distance), power=int(s.power),
+                                                              speed_kmh=s.speed / 1_000_000))
+                        resp = await asyncio.to_thread(udp.try_recv)
+                finally:
+                    udp.sock.settimeout(prev_timeout)
+                for rid in [k for k, (t, _o) in seen.items() if now - t > 4.0]:
+                    del seen[rid]
+                others = [o for _t, o in seen.values()]
 
                 on_tick(RideTick(distance_m=distance_m, x=x, y_altitude=y_altitude, z=z,
                                   speed_kmh=self.speed_kmh, others=others))
 
                 await asyncio.sleep(self.tick_seconds)
-                distance_m += self.speed_kmh * 1000 / 3600 * self.tick_seconds
+                if ext is None:
+                    distance_m += self.speed_kmh * 1000 / 3600 * self.tick_seconds
         finally:
             udp.close()
             tcp_sock.close()

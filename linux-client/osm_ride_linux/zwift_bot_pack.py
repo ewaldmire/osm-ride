@@ -18,7 +18,7 @@ import asyncio
 import sys
 
 from .zwift.ride_driver import RideDriver
-from .zwift.xyz_route import XyzRoute
+from .zwift.xyz_route import WorldRoute, XyzRoute
 
 # The 12 existing characters from zoffline-client's avengers_setup.py/phase2_avengers_setup.py -
 # same accounts, reused here so they ride with real x/z instead of rider_sim.py's (0,0,0).
@@ -54,18 +54,26 @@ async def main() -> int:
     ap.add_argument("--reverse", action="store_true",
                      help="our recorded route was captured riding forward - pass this when the "
                           "live course is set to Reverse")
+    ap.add_argument("--route-json", default=None,
+                    help="ride a ride3d world's route.json (e.g. ride3d/worlds/central_park/route.json) "
+                         "instead of the recorded Seafoam route")
+    ap.add_argument("--course", type=int, default=None,
+                    help="course id to send (0-255); use one Zwift doesn't have, e.g. 250, for our own worlds")
+    ap.add_argument("--count", type=int, default=0, help="only start the first N bots (0 = all)")
     args = ap.parse_args()
 
-    route = XyzRoute()
+    route = WorldRoute(args.route_json) if args.route_json else XyzRoute()
     drivers = []
     tasks = []
-    for i, (username, password, first, last, speed) in enumerate(ROSTER):
+    roster = ROSTER[:args.count] if args.count else ROSTER
+    for i, (username, password, first, last, speed) in enumerate(roster):
         driver = RideDriver(
             base_url=args.base_url, username=username, password=password,
             first_name=first, last_name=last, route=route, speed_kmh=speed * args.speed_multiplier,
             tcp_port_override=args.tcp_port_override,
             start_distance_m=args.base_start_distance_m + i * args.spacing_m,
             reverse=args.reverse,
+            course=args.course,
             # Keep the real-world distance covered per tick roughly constant regardless of
             # speed multiplier - at the default 1s tick, 4x speed means 4x the distance per
             # update, which quadruples how coarse linear interpolation's already-known "cuts

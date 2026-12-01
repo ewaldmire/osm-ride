@@ -4,5 +4,12 @@
   "watch_username": "watcher@zoffline.local",
   "watch_password": "change-me",
   "udp_port": 47001,
-  "poll_hz": 4
+  "poll_hz": 4,
+  "godot_in_port": 47002,
+  "player_username": "you@example.com",
+  "player_password": "change-me",
+  "player_first": "Your",
+  "player_last": "Name",
+  "world": "central_park",
+  "course": 250
 }

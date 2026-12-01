@@ -78,6 +78,9 @@ var follow_name := ""          # --follow=<name>: spectate that live rider inste
 var follow_r: Dictionary = {}
 var live_origin := Vector2.ZERO
 var live_udp := PacketPeerUDP.new()
+var live_out := PacketPeerUDP.new()   # our position -> player_bridge.py
+const LIVE_OUT_PORT := 47002
+var live_send_t := 0.0
 var live_by_id := {}
 var live_last_packet := -100.0
 var roster_text: RichTextLabel
@@ -210,6 +213,7 @@ func _ready() -> void:
 		_toggle_trainer()
 		trainer_panel.visible = true
 	if live_mode:
+		live_out.set_dest_address("127.0.0.1", LIVE_OUT_PORT)
 		var err := live_udp.bind(LIVE_PORT, "127.0.0.1")
 		print("live mode: listening on udp %d (%s)" % [LIVE_PORT, error_string(err)])
 	if shots_dir != "":
@@ -867,6 +871,12 @@ func _process(dt: float) -> void:
 	player_dist = fposmod(player_dist + player_speed * dt, lap_len)
 	if live_mode:
 		_poll_live()
+		live_send_t += dt
+		if follow_name == "" and live_send_t >= 0.25:
+			live_send_t = 0.0
+			var pw: float = trainer.power if trainer.connected else _physics_power(player_speed, grade_at(player_dist))
+			var cad: float = trainer.cadence if trainer.connected else 88.0
+			live_out.put_packet(JSON.stringify({"d": player_dist, "v": player_speed * 3.6, "p": int(pw), "c": cad}).to_utf8_buffer())
 	for k in riders.size():
 		var r: Dictionary = riders[k]
 		if r.get("live", false):
