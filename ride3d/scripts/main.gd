@@ -66,7 +66,7 @@ var shots_dir := ""
 var rng := RandomNumberGenerator.new()
 
 # Live mode (zoffline via bridge/live_bridge.py over localhost UDP).
-const LIVE_PORT := 47001
+var live_port := 47001      # --live-port=N   (riders from the bridge)
 const LIVE_TIMEOUT_S := 6.0
 const LIVE_COLORS := [
 	Color(0.80, 0.08, 0.10), Color(0.20, 0.55, 0.95), Color(0.70, 0.05, 0.25), Color(0.10, 0.55, 0.30),
@@ -79,7 +79,8 @@ var follow_r: Dictionary = {}
 var live_origin := Vector2.ZERO
 var live_udp := PacketPeerUDP.new()
 var live_out := PacketPeerUDP.new()   # our position -> player_bridge.py
-const LIVE_OUT_PORT := 47002
+var live_out_port := 47002  # --out-port=N    (our position to the bridge)
+var start_dist := -1.0      # --start=metres along the route
 var live_send_t := 0.0
 var live_by_id := {}
 var live_last_packet := -100.0
@@ -174,6 +175,14 @@ func _ready() -> void:
 			shots_dir = a.substr(8)
 		elif a == "--live":
 			live_mode = true
+		elif a.begins_with("--live-port="):
+			live_port = int(a.substr(12))
+		elif a.begins_with("--out-port="):
+			live_out_port = int(a.substr(11))
+		elif a.begins_with("--cam="):
+			cam_mode = int(a.substr(6))
+		elif a.begins_with("--start="):
+			start_dist = float(a.substr(8))
 		elif a.begins_with("--world="):
 			world_dir = "res://worlds/%s/" % a.substr(8)
 		elif a.begins_with("--follow="):
@@ -213,9 +222,9 @@ func _ready() -> void:
 		_toggle_trainer()
 		trainer_panel.visible = true
 	if live_mode:
-		live_out.set_dest_address("127.0.0.1", LIVE_OUT_PORT)
-		var err := live_udp.bind(LIVE_PORT, "127.0.0.1")
-		print("live mode: listening on udp %d (%s)" % [LIVE_PORT, error_string(err)])
+		live_out.set_dest_address("127.0.0.1", live_out_port)
+		var err := live_udp.bind(live_port, "127.0.0.1")
+		print("live mode: listening on udp %d, sending to %d (%s)" % [live_port, live_out_port, error_string(err)])
 	if shots_dir != "":
 		_run_shots()
 
@@ -819,7 +828,7 @@ func _spawn_riders() -> void:
 		c.cadence = 84.0 + rng.randf() * 10.0
 		add_child(c)
 		riders.append({"node": c, "offset": r[4], "lane": r[5], "color": r[1], "lean": 0.0, "name": r[0]})
-	player_dist = lap_len - 40.0
+	player_dist = lap_len - 40.0 if start_dist < 0.0 else start_dist
 	if follow_name != "":
 		(riders[0]["node"] as Node3D).visible = false
 

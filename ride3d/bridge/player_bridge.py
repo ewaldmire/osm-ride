@@ -17,6 +17,7 @@ Run via ../run_live.sh --player.
 from __future__ import annotations
 
 import asyncio
+import sys
 import json
 import socket
 import time
@@ -25,6 +26,7 @@ from pathlib import Path
 import requests
 import urllib3
 
+from osm_ride_linux.zwift.proto import profile_pb2
 from osm_ride_linux.zwift.ride_driver import RideDriver
 from osm_ride_linux.zwift.xyz_route import WorldRoute
 
@@ -45,29 +47,65 @@ class Names:
             return self.cache[rider_id]
         name = f"Rider {rider_id}"
         try:
-            if not self.token:
-                self.token = requests.post(
-                    f"{self.base_url}/auth/realms/zwift/protocol/openid-connect/token",
-                    data={"username": self.username, "password": self.password,
-                          "grant_type": "password", "client_id": "Game_Launcher"},
-                    verify=False, timeout=10).json()["access_token"]
-            r = requests.get(f"{self.base_url}/api/profiles/{rider_id}",
-                             headers={"Authorization": f"Bearer {self.token}", "Accept": "application/json"},
-                             verify=False, timeout=5)
-            if r.ok and r.headers.get("content-type", "").startswith("application/json"):
-                j = r.json()
-                first, last = j.get("firstName", ""), j.get("lastName", "")
-                name = f"{first[:1]}. {last}".strip(". ") if last else (first or name)
+            # /api/profiles?id=N is what the real client uses to label other riders;
+            # /api/profiles/<id> returns the *logged-in* user's own profile regardless of id.
+            r = requests.get(f"{self.base_url}/api/profiles", params={"id": rider_id}, verify=False, timeout=5)
+            if r.ok:
+                profiles = profile_pb2.PlayerProfiles()
+                profiles.ParseFromString(r.content)
+                for p in profiles.profiles:
+                    if p.id == rider_id:
+                        first, last = p.first_name, p.last_name
+                        name = f"{first[:1]}. {last}".strip(". ") if last else (first or name)
         except Exception:
             pass
         self.cache[rider_id] = name
         return name
 
 
+def publish_profile(cfg: dict) -> None:
+    """Make sure this account has a stored profile with a name (and a sane weight/height),
+    so other clients can label us - zoffline serves other riders' names from the profile a
+    client uploads, and fresh accounts have none."""
+    base = cfg["base_url"]
+    tok = requests.post(f"{base}/auth/realms/zwift/protocol/openid-connect/token",
+                        data={"username": cfg["player_username"], "password": cfg["player_password"],
+                              "grant_type": "password", "client_id": "Game_Launcher"},
+                        verify=False, timeout=10).json()["access_token"]
+    h = {"Authorization": f"Bearer {tok}"}
+    r = requests.get(f"{base}/api/profiles/me", headers=dict(h, Accept="application/x-protobuf-lite"), verify=False, timeout=10)
+    prof = profile_pb2.PlayerProfile()
+    prof.ParseFromString(r.content)
+    changed = False
+    if not prof.first_name:
+        prof.first_name = cfg.get("player_first", "Player"); changed = True
+    if not prof.last_name and cfg.get("player_last"):
+        prof.last_name = cfg["player_last"]; changed = True
+    if prof.weight_in_grams == 0:
+        prof.weight_in_grams = int(cfg.get("player_weight_kg", 75) * 1000); changed = True
+    if prof.height_in_millimeters == 0:
+        prof.height_in_millimeters = int(cfg.get("player_height_cm", 177) * 10); changed = True
+    if changed:
+        put = requests.put(f"{base}/api/profiles/{prof.id}", data=prof.SerializeToString(),
+                           headers=dict(h, **{"Content-Type": "application/x-protobuf-lite"}), verify=False, timeout=10)
+        print(f"profile for {prof.id}: {prof.first_name} {prof.last_name}, "
+              f"{prof.weight_in_grams / 1000:.0f} kg -> HTTP {put.status_code}", flush=True)
+    else:
+        print(f"profile for {prof.id}: {prof.first_name} {prof.last_name}, {prof.weight_in_grams / 1000:.0f} kg", flush=True)
+
+
 async def main() -> int:
-    cfg = json.loads((HERE / "config.json").read_text())
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    cfg_path = Path(args[0]) if args else HERE / "config.json"
+    cfg = json.loads(cfg_path.read_text())
     world = cfg.get("world", "central_park")
     route = WorldRoute(HERE.parent / "worlds" / world / "route.json")
+    if "--publish-profile" in sys.argv:
+        # One-time setup per account (profiles persist on the server). Not done on every
+        # start: a separate login right before the live session left zoffline ignoring the
+        # session's packets.
+        publish_profile(cfg)
+        return 0
     names = Names(cfg["base_url"], cfg["player_username"], cfg["player_password"])
 
     inbox = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
