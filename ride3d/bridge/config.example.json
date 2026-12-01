@@ -1,0 +1,8 @@
+{
+  "base_url": "https://secure.zwift.com",
+  "tcp_port_override": 3025,
+  "watch_username": "watcher@zoffline.local",
+  "watch_password": "change-me",
+  "udp_port": 47001,
+  "poll_hz": 4
+}

@@ -1,0 +1,118 @@
+name: Open Ride 3D (Android pre-release)
+
+# Builds the Godot ride view (ride3d/) as an Android APK and publishes it as a GitHub
+# *pre-release* (tag ride3d-<date>), separate from the osm-ride app's own releases.
+# Only runs for the godot-ride-view branch when ride3d/ changes, or when started by hand.
+on:
+  push:
+    branches: [godot-ride-view]
+    paths:
+      - "ride3d/**"
+      - ".github/workflows/ride3d-android.yml"
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ride3d-android
+  cancel-in-progress: true
+
+env:
+  GODOT_VERSION: "4.7.2"
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Cache Godot and Android export templates
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/godot
+            ~/.local/share/godot/export_templates
+          key: godot-${{ env.GODOT_VERSION }}-android-templates
+
+      - name: Install Godot and Android export templates
+        run: |
+          if [ ! -x ~/godot/godot ]; then
+            mkdir -p ~/godot && cd ~/godot
+            curl -sSL -o godot.zip "https://github.com/godotengine/godot-builds/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
+            unzip -q godot.zip && mv "Godot_v${GODOT_VERSION}-stable_linux.x86_64" godot && rm godot.zip
+          fi
+          T=~/.local/share/godot/export_templates/${GODOT_VERSION}.stable
+          if [ ! -f "$T/android_release.apk" ]; then
+            curl -sSL -o /tmp/templates.tpz "https://github.com/godotengine/godot-builds/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
+            mkdir -p /tmp/tpl && unzip -q /tmp/templates.tpz 'templates/android_*' 'templates/version.txt' -d /tmp/tpl
+            mkdir -p "$(dirname "$T")" && rm -rf "$T" && mv /tmp/tpl/templates "$T"
+            rm /tmp/templates.tpz
+          fi
+          ls -la "$T"
+
+      - name: Point Godot at the Android SDK and JDK
+        run: |
+          mkdir -p ~/.config/godot
+          cat > ~/.config/godot/editor_settings-4.7.tres <<EOF
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/android_sdk_path = "$ANDROID_SDK_ROOT"
+          export/android/java_sdk_path = "$JAVA_HOME"
+          EOF
+          sed -i 's/^[[:space:]]*//' ~/.config/godot/editor_settings-4.7.tres
+          cat ~/.config/godot/editor_settings-4.7.tres
+
+      - name: Compute version
+        id: version
+        run: |
+          echo "name=$(date -u +'%Y.%m.%d-%H%M')" >> "$GITHUB_OUTPUT"
+          echo "code=$(git rev-list --count HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Export signed APK
+        working-directory: ride3d
+        env:
+          # Same committed (non-secret) debug keystore osm-ride itself uses, so every build
+          # is signed with one key and installs as an update over the last.
+          GODOT_ANDROID_KEYSTORE_RELEASE_PATH: ${{ github.workspace }}/debug.keystore
+          GODOT_ANDROID_KEYSTORE_RELEASE_USER: androiddebugkey
+          GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD: android
+        run: |
+          sed -i "s/^version\/code=.*/version\/code=${{ steps.version.outputs.code }}/" export_presets.cfg
+          sed -i "s/^version\/name=.*/version\/name=\"${{ steps.version.outputs.name }}\"/" export_presets.cfg
+          mkdir -p build
+          ~/godot/godot --headless --path . --import || true
+          ~/godot/godot --headless --path . --export-release "Android" build/osm-ride-3d.apk
+          test -s build/osm-ride-3d.apk
+          mv build/osm-ride-3d.apk "build/osm-ride-3d-${{ steps.version.outputs.name }}.apk"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: osm-ride-3d-${{ steps.version.outputs.name }}
+          path: ride3d/build/osm-ride-3d-${{ steps.version.outputs.name }}.apk
+          retention-days: 14
+
+      - name: Publish pre-release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ride3d-${{ steps.version.outputs.name }}
+          name: Open Ride 3D ${{ steps.version.outputs.name }}
+          target_commitish: ${{ github.sha }}
+          prerelease: true
+          files: ride3d/build/osm-ride-3d-${{ steps.version.outputs.name }}.apk
+          body: |
+            Open Ride 3D test build (Godot ride view, Android arm64).
+            Opens into the Central Park loop. Tap **Trainer → Connect test trainer** for a
+            simulated ~200 W rider; or use − / + to set speed. **Camera** cycles views.
+            Map data © OpenStreetMap contributors (ODbL).

@@ -1,0 +1,14 @@
+# Godot cache / imports
+.godot/
+*.import
+# local output
+shots/
+build/
+# live bridge: local login + logs (see bridge/config.example.json)
+bridge/config.json
+bridge/*.log
+# worlds you build from your own routes stay on your machine; only the public demo ships
+worlds/*
+!worlds/central_park/
+worlds/central_park/src/*
+!worlds/central_park/src/route.gpx
