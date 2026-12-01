@@ -18,6 +18,7 @@ var world_dir := "res://data/"   # --world=<name> loads res://worlds/<name>/
 const TestTrainer = preload("res://scripts/test_trainer.gd")
 var trainer = TestTrainer.new()
 var is_mobile := false
+var ground_texture: Texture2D
 var world_ready := false
 var loading_layer: CanvasLayer
 var trainer_panel: Panel
@@ -308,7 +309,8 @@ func _build_terrain() -> void:
 		var img := Image.new()
 		img.load_png_from_buffer(FileAccess.get_file_as_bytes(world_dir + str(g["file"])))
 		mat.set_shader_parameter("use_ground_tex", true)
-		mat.set_shader_parameter("ground_tex", ImageTexture.create_from_image(img))
+		ground_texture = ImageTexture.create_from_image(img)
+		mat.set_shader_parameter("ground_tex", ground_texture)
 		mat.set_shader_parameter("ground_rect", Vector4(g["x0"], g["z0"], g["w"], g["h"]))
 		mat.set_shader_parameter("outside_color", Vector3(0.44, 0.38, 0.25))
 	var mi := MeshInstance3D.new()
@@ -1105,6 +1107,21 @@ func _build_hud() -> void:
 	for p in pts:
 		xz.append(Vector2(p.x, p.z))
 	minimap.set_route(xz)
+	if not osm_data.is_empty() and ground_texture != null:
+		var g: Dictionary = osm_data["ground"]
+		var water := []
+		for pond in osm_data["water"]:
+			var poly := PackedVector2Array()
+			for p in pond["pts"]:
+				poly.append(Vector2(p[0], p[1]))
+			water.append(poly)
+		var rivers := []
+		for rv in osm_data["rivers"]:
+			var line := PackedVector2Array()
+			for p in rv["pts"]:
+				line.append(Vector2(p[0], p[2]))
+			rivers.append([line, rv["w"]])
+		minimap.set_layers(ground_texture, Rect2(g["x0"], g["z0"], g["w"], g["h"]), osm_data["roads"], water, rivers)
 	var help := _label(layer, "W/S speed   C camera   T trainer   right-drag orbit   wheel zoom", Vector2(22, 860), 18, Color(1, 1, 1, 0.75))
 	help.visible = not is_mobile
 	_build_touch_ui(layer)
@@ -1222,7 +1239,7 @@ func _update_hud() -> void:
 		cs.append(r["color"])
 	minimap.rider_xz = xs
 	minimap.rider_colors = cs
-	minimap.queue_redraw()
+	minimap.redraw_dots()
 	_update_roster()
 
 
