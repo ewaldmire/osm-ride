@@ -274,6 +274,20 @@ func _ready() -> void:
 	_build_camera()
 	_build_hud()
 	print("world built in %d ms" % (Time.get_ticks_msec() - t0))
+	if "--stats" in OS.get_cmdline_user_args():
+		var counts := {}
+		var stack: Array[Node] = [self]
+		while not stack.is_empty():
+			var n: Node = stack.pop_back()
+			var key := n.get_class()
+			if n is MultiMeshInstance3D:
+				key += " (%d instances, range %d)" % [(n as MultiMeshInstance3D).multimesh.instance_count, int((n as GeometryInstance3D).visibility_range_end)]
+			counts[key] = counts.get(key, 0) + 1
+			stack.append_array(n.get_children())
+		var keys := counts.keys()
+		keys.sort_custom(func(a, b): return counts[a] > counts[b])
+		for k in keys.slice(0, 12):
+			print("nodes: %5d  %s" % [counts[k], k])
 	loading_layer.queue_free()
 	world_ready = true
 	zroute = ZwiftRoute.load_from(world_dir + "zwift_route.json")
@@ -339,7 +353,7 @@ func _build_environment() -> void:
 	sun.rotation_degrees = Vector3(-36, 38, 0)
 	sun.light_energy = 1.35
 	sun.light_color = Color(1.0, 0.95, 0.86)
-	sun.shadow_enabled = true
+	sun.shadow_enabled = not "--no-shadows" in OS.get_cmdline_user_args()
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
 	sun.directional_shadow_max_distance = 80.0 if is_mobile else 260.0
 	if is_mobile:
@@ -400,6 +414,8 @@ func _build_terrain() -> void:
 	var mi := MeshInstance3D.new()
 	mi.mesh = mesh
 	mi.material_override = mat
+	if is_mobile:
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF   # huge mesh; receives only
 	add_child(mi)
 
 
@@ -711,7 +727,7 @@ func _tree_mesh(kind: int) -> ArrayMesh:
 			for t in tiers:
 				var cone := CylinderMesh.new()
 				cone.top_radius = 0.0; cone.bottom_radius = t[0]; cone.height = t[1]
-				cone.radial_segments = 9; cone.rings = 1
+				cone.radial_segments = 6 if is_mobile else 9; cone.rings = 1
 				crown.append_from(cone, 0, Transform3D(Basis(), Vector3(0, t[2], 0)))
 			crown_col = Color(0.10, 0.24, 0.11)
 		1: # broadleaf
@@ -722,7 +738,7 @@ func _tree_mesh(kind: int) -> ArrayMesh:
 					[1.6, Vector3(-1.1, 4.3, -0.6)], [1.5, Vector3(0.2, 5.8, 0.5)], [1.3, Vector3(-0.4, 4.0, 1.2)]]
 			for bl in blobs:
 				var s := SphereMesh.new()
-				s.radius = bl[0]; s.height = bl[0] * 1.7; s.radial_segments = 14; s.rings = 9
+				s.radius = bl[0]; s.height = bl[0] * 1.7; s.radial_segments = 6 if is_mobile else 14; s.rings = 4 if is_mobile else 9
 				crown.append_from(s, 0, Transform3D(Basis(), bl[1]))
 		2: # palm
 			trunk_col = Color(0.46, 0.39, 0.29)
@@ -745,7 +761,7 @@ func _tree_mesh(kind: int) -> ArrayMesh:
 			crown_col = Color(0.16, 0.30, 0.09)
 			for bl in [[0.9, Vector3(0, 0.55, 0)], [0.7, Vector3(0.6, 0.45, 0.3)], [0.65, Vector3(-0.5, 0.4, -0.2)]]:
 				var s := SphereMesh.new()
-				s.radius = bl[0]; s.height = bl[0] * 1.4; s.radial_segments = 8; s.rings = 5
+				s.radius = bl[0]; s.height = bl[0] * 1.4; s.radial_segments = 6 if is_mobile else 8; s.rings = 3 if is_mobile else 5
 				crown.append_from(s, 0, Transform3D(Basis(), bl[1]))
 			var stub := CylinderMesh.new()
 			stub.top_radius = 0.05; stub.bottom_radius = 0.07; stub.height = 0.4
@@ -762,7 +778,7 @@ func _tree_mesh(kind: int) -> ArrayMesh:
 	fm.set_shader_parameter("base_color", Vector3(crown_col.r, crown_col.g, crown_col.b))
 	fm.set_shader_parameter("crown_height", 6.5 if kind != 3 else 1.2)
 	fm.set_shader_parameter("sway", 0.3 if kind == 3 else 1.0)
-	fm.set_shader_parameter("lump", [0.45, 1.0, 0.0, 0.4][kind])
+	fm.set_shader_parameter("lump", 0.0 if is_mobile else [0.45, 1.0, 0.0, 0.4][kind])   # vertex noise is costly on phones
 	mesh.surface_set_material(1, fm)
 	return mesh
 
@@ -771,7 +787,7 @@ func _tree_mesh(kind: int) -> ArrayMesh:
 func _add_frond(st: SurfaceTool, origin: Vector3, yaw: float, length: float, rise: float) -> void:
 	var dir := Vector3(sin(yaw), 0, cos(yaw))
 	var side := dir.cross(Vector3.UP).normalized()
-	var steps := 10
+	var steps := 4 if is_mobile else 10
 	var prev_c := Vector3.ZERO
 	var prev_l := Vector3.ZERO
 	var prev_r := Vector3.ZERO
@@ -815,9 +831,26 @@ func _build_scatter() -> void:
 			b = Basis(Vector3.UP, it[3]).scaled(Vector3(sc * 1.4, sc * 0.75, sc))
 		buckets[kind].append(Transform3D(b, Vector3(x, y, z)))
 		customs[kind].append(Color(rng.randf(), rng.randf() * rng.randf(), 0, 0))
+	if "--no-trees" in OS.get_cmdline_user_args():
+		return
+	# One MultiMesh per 250 m tile per kind: visibility ranges apply per node, so a single
+	# island-wide MultiMesh was always drawn in full (27M triangles a frame with shadows).
+	const TILE := 250.0
 	for kind in [0, 1, 2, 3]:
-		var mmi := _multimesh(_tree_mesh(kind), null, buckets[kind], customs[kind])
-		mmi.visibility_range_end = 400.0 if is_mobile else 1800.0
+		var mesh := _tree_mesh(kind)
+		var tiles := {}
+		for k in buckets[kind].size():
+			var t: Transform3D = buckets[kind][k]
+			var key := Vector2i(int(floor(t.origin.x / TILE)), int(floor(t.origin.z / TILE)))
+			if not tiles.has(key):
+				tiles[key] = [[], []]
+			tiles[key][0].append(t)
+			tiles[key][1].append(customs[kind][k])
+		for key in tiles:
+			var mmi := _multimesh(mesh, null, tiles[key][0], tiles[key][1])
+			mmi.visibility_range_end = 450.0 if is_mobile else 1800.0
+			if is_mobile:
+				mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var rock := SphereMesh.new()
 	rock.radius = 1.0
 	rock.height = 1.6
@@ -1565,7 +1598,11 @@ func _toggle_trainer() -> void:
 
 func _update_hud() -> void:
 	if fps_label.visible:
-		fps_label.text = "%d fps" % Engine.get_frames_per_second()
+		var tris := RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME)
+		var draws := RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME)
+		fps_label.text = "%d fps  ·  %.1fM tris  ·  %d draws" % [Engine.get_frames_per_second(), tris / 1000000.0, draws]
+		if "--stats" in OS.get_cmdline_user_args() and Engine.get_process_frames() % 120 == 0:
+			print("stats: ", fps_label.text)
 	var fd := _focus_dist()
 	var g := grade_at(fd)
 	if follow_r.is_empty() and trainer.connected:

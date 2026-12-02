@@ -17,14 +17,27 @@ var _water: Array = []         # PackedVector2Array polygons
 var _rivers: Array = []        # [PackedVector2Array, width_px]
 var _static: Control
 var _dots: Control
+var _vp: SubViewport      # the static map is rendered once into this, then shown as a picture
+var _vp_view: TextureRect
 
 
 func _ready() -> void:
 	clip_contents = true
+	# Drawing thousands of street polylines every frame cost thousands of draw calls (bad on
+	# phones). Render them once into a texture and display that instead.
+	_vp = SubViewport.new()
+	_vp.transparent_bg = true
+	_vp.disable_3d = true
+	_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+	add_child(_vp)
 	_static = Control.new()
 	_static.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(_static)
+	_vp.add_child(_static)
 	_static.draw.connect(_draw_static)
+	_vp_view = TextureRect.new()
+	_vp_view.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_vp_view.texture = _vp.get_texture()
+	add_child(_vp_view)
 	_dots = Control.new()
 	_dots.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_dots)
@@ -66,9 +79,12 @@ func set_layers(bg: Texture2D, bg_rect: Rect2, roads: Array, water: Array, river
 
 func _refresh() -> void:
 	if _static:
+		_vp.size = Vector2i(size)
 		_static.size = size
+		_vp_view.size = size
 		_dots.size = size
 		_static.queue_redraw()
+		_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
 		_dots.queue_redraw()
 
 

@@ -23,8 +23,10 @@ func build() -> void:
 	_roads()
 	_drives()
 	_water()
-	_buildings()
-	_grass()
+	if not "--no-buildings" in OS.get_cmdline_user_args():
+		_buildings()
+	if not "--no-grass" in OS.get_cmdline_user_args():
+		_grass()
 
 
 ## Same winding fix as main.gd: Godot front faces are clockwise as seen from the normal side.
