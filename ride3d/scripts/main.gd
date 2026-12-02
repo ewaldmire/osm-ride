@@ -104,6 +104,9 @@ var ridden_m := 0.0
 var lap_start_t := -1.0
 var lap_energy := 0.0
 var prev_lap_dist := -1.0
+signal start_chosen(mode: String)
+var start_online := false   # chose "Connect & ride" on the start screen
+var fps_label: Label
 var rideons_received := 0
 var rideon_toast: Label
 var rideon_toast_t := 0.0
@@ -234,6 +237,14 @@ func _ready() -> void:
 		elif a.begins_with("--follow="):
 			follow_name = a.substr(9).to_lower()
 			live_mode = true
+	var world_arg := false
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--world="):
+			world_arg = true
+	var dev_launch: bool = shots_dir != "" or bridge_mode or follow_name != "" or world_arg \
+			or bool(settings.get_value("server", "autoconnect", false))
+	if not dev_launch:
+		start_online = (await _start_menu()) == "online"
 	_show_loading()
 	# let the loading screen draw before the (multi-second, on a phone) world build
 	await get_tree().process_frame
@@ -267,10 +278,13 @@ func _ready() -> void:
 	zroute = ZwiftRoute.load_from(world_dir + "zwift_route.json")
 	zo.status.connect(func(t: String):
 		server_status.text = t
+		_show_toast(t)
 		print("zoffline: ", t))
-	if settings.get_value("server", "autoconnect", false):
+	if settings.get_value("server", "autoconnect", false):   # test hook
 		settings.set_value("server", "autoconnect", false)
 		settings.save(settings_path)
+		_connect_from_settings()
+	elif start_online:
 		_connect_from_settings()
 	if "--trainer" in OS.get_cmdline_user_args():
 		_toggle_trainer()
@@ -325,7 +339,7 @@ func _build_environment() -> void:
 	sun.light_color = Color(1.0, 0.95, 0.86)
 	sun.shadow_enabled = true
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
-	sun.directional_shadow_max_distance = 140.0 if is_mobile else 260.0
+	sun.directional_shadow_max_distance = 80.0 if is_mobile else 260.0
 	if is_mobile:
 		sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 	sun.shadow_blur = 1.2
@@ -390,7 +404,7 @@ func _build_water() -> void:
 	var plane := PlaneMesh.new()
 	plane.size = Vector2(9000, 9000)
 	var mat := ShaderMaterial.new()
-	mat.shader = load("res://shaders/water.gdshader")
+	mat.shader = load("res://shaders/water_mobile.gdshader" if is_mobile else "res://shaders/water.gdshader")
 	var mi := MeshInstance3D.new()
 	mi.mesh = plane
 	mi.material_override = mat
@@ -780,7 +794,11 @@ func _build_scatter() -> void:
 	var items = JSON.parse_string(FileAccess.get_file_as_string(world_dir + "scatter.json"))
 	var buckets := {0: [], 1: [], 2: [], 3: [], 4: []}
 	var customs := {0: [], 1: [], 2: [], 3: [], 4: []}
+	var idx := -1
 	for it in items:
+		idx += 1
+		if is_mobile and idx % 3 != 0:
+			continue   # a third of the trees/bushes on phones
 		var kind := int(it[5])
 		var x: float = it[0]
 		var z: float = it[2]
@@ -793,7 +811,7 @@ func _build_scatter() -> void:
 		customs[kind].append(Color(rng.randf(), rng.randf() * rng.randf(), 0, 0))
 	for kind in [0, 1, 2, 3]:
 		var mmi := _multimesh(_tree_mesh(kind), null, buckets[kind], customs[kind])
-		mmi.visibility_range_end = 700.0 if is_mobile else 1800.0
+		mmi.visibility_range_end = 400.0 if is_mobile else 1800.0
 	var rock := SphereMesh.new()
 	rock.radius = 1.0
 	rock.height = 1.6
@@ -868,7 +886,7 @@ func _spawn_riders() -> void:
 		["Emery", Color(0.25, 0.25, 0.28), Color(0.85, 0.1, 0.1), Color(0.3, 0.3, 0.32), 20.0, 1.8],
 		["Finley", Color(0.95, 0.80, 0.10), Color(0.1, 0.3, 0.8), Color(0.1, 0.1, 0.1), -14.0, 1.2],
 	]
-	if live_mode:
+	if live_mode or start_online:
 		roster = roster.slice(0, 1)   # only the local player; everyone else comes from zoffline
 	for r in roster:
 		var c := Cyclist.new()
@@ -1160,6 +1178,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				target_speed = maxf(target_speed - 1.0, 0.0)
 			KEY_T:
 				_toggle_trainer()
+			KEY_F:
+				fps_label.visible = not fps_label.visible
 			KEY_R:
 				if live_mode:
 					_give_rideon()
@@ -1240,6 +1260,8 @@ func _build_hud() -> void:
 		minimap.set_layers(ground_texture, Rect2(g["x0"], g["z0"], g["w"], g["h"]), osm_data["roads"], water, rivers)
 	var help := _label(layer, "W/S speed   C camera   T trainer   right-drag orbit   wheel zoom", Vector2(22, 860), 18, Color(1, 1, 1, 0.75))
 	help.visible = not is_mobile
+	fps_label = _label(layer, "", Vector2(22, 830), 18, Color(1, 1, 1, 0.75))
+	fps_label.visible = is_mobile
 	_build_touch_ui(layer)
 	help.name = "Help"
 	if not osm_data.is_empty():
@@ -1388,6 +1410,8 @@ func _give_rideon() -> void:
 
 
 func _show_toast(text: String) -> void:
+	if rideon_toast == null:
+		return
 	rideon_toast.text = text
 	rideon_toast.visible = true
 	rideon_toast_t = 4.0
@@ -1395,11 +1419,11 @@ func _show_toast(text: String) -> void:
 
 # --------------------------------------------------------------------------- server ---
 
-func _build_server_panel(layer: CanvasLayer) -> void:
-	server_panel = _panel(Vector2(800 - 390, 70), Vector2(780, 700))
-	server_panel.visible = false
+func _build_server_panel(layer: CanvasLayer, start_screen := false) -> void:
+	server_panel = _panel(Vector2(800 - 390, 70 if not start_screen else 150), Vector2(780, 700))
+	server_panel.visible = start_screen
 	layer.add_child(server_panel)
-	_label(server_panel, "zoffline server", Vector2(30, 18), 38, Color(1.0, 0.85, 0.3))
+	_label(server_panel, "Ride" if start_screen else "zoffline server", Vector2(30, 18), 38, Color(1.0, 0.85, 0.3))
 	var rows := [["host", "Server address", "e.g. 192.168.1.20", false], ["https_port", "HTTPS port", "443", false],
 		["tcp_port", "TCP port", "3025", false], ["udp_port", "UDP port", "3024", false],
 		["username", "Username", "you@example.com", false], ["password", "Password", "", true]]
@@ -1428,6 +1452,11 @@ func _build_server_panel(layer: CanvasLayer) -> void:
 	world_select.disabled = not FileAccess.file_exists("res://data/route.json")
 	server_panel.add_child(world_select)
 	server_status = _label(server_panel, "Not connected", Vector2(30, yy + 72), 22, Color(0.75, 0.85, 1.0))
+	if start_screen:
+		server_status.text = "Ride offline with a pretend group, or connect to your zoffline server"
+		_touch_button(server_panel, "Connect & ride", Vector2(30, 600), Vector2(330, 80), func(): start_chosen.emit("online"))
+		_touch_button(server_panel, "Ride offline", Vector2(380, 600), Vector2(370, 80), func(): start_chosen.emit("offline"))
+		return
 	_touch_button(server_panel, "Connect", Vector2(30, 600), Vector2(240, 80), _on_connect_pressed)
 	_touch_button(server_panel, "Disconnect", Vector2(285, 600), Vector2(240, 80), _on_disconnect_pressed)
 	_touch_button(server_panel, "Close", Vector2(540, 600), Vector2(210, 80), func(): server_panel.visible = false)
@@ -1438,19 +1467,43 @@ func _on_disconnect_pressed() -> void:
 	server_status.text = "Disconnected"
 
 
-func _on_connect_pressed() -> void:
+func _save_server_fields() -> void:
 	for k in server_fields:
 		settings.set_value("server", k, (server_fields[k] as LineEdit).text.strip_edges())
-	var want := "central_park" if world_select.selected == 1 else "eafoamsay"
-	settings.set_value("server", "world", want)
+	settings.set_value("server", "world", "central_park" if world_select.selected == 1 else "eafoamsay")
+	settings.save(settings_path)
+
+
+## Start screen: choose the world, then ride offline or connect. Nothing connects by itself.
+func _start_menu() -> String:
+	var layer := CanvasLayer.new()
+	add_child(layer)
+	var bg := ColorRect.new()
+	bg.color = Color(0.06, 0.08, 0.11)
+	bg.size = Vector2(1600, 900)
+	layer.add_child(bg)
+	_label(layer, "Open Ride", Vector2(410, 50), 64, Color(1.0, 0.55, 0.15))
+	_build_server_panel(layer, true)
+	for a in OS.get_cmdline_user_args():   # test hook: --menu-choice=offline|online
+		if a.begins_with("--menu-choice="):
+			start_chosen.emit.call_deferred(a.substr(14))
+	var mode: String = await start_chosen
+	_save_server_fields()
+	if world_select.selected == 1 or not FileAccess.file_exists("res://data/route.json"):
+		world_dir = "res://worlds/central_park/"
+	else:
+		world_dir = "res://data/"
+	layer.queue_free()
+	return mode
+
+
+func _on_connect_pressed() -> void:
 	var have := "central_park" if world_dir.contains("central_park") else "eafoamsay"
-	if want != have:
-		# switching worlds rebuilds the scene; connect again once it's loaded
-		settings.set_value("server", "autoconnect", true)
-		settings.save(settings_path)
+	_save_server_fields()
+	if str(settings.get_value("server", "world")) != have:
+		# a different world means rebuilding everything: back to the start screen
 		get_tree().reload_current_scene()
 		return
-	settings.save(settings_path)
 	_connect_from_settings()
 
 
@@ -1498,6 +1551,8 @@ func _toggle_trainer() -> void:
 
 
 func _update_hud() -> void:
+	if fps_label.visible:
+		fps_label.text = "%d fps" % Engine.get_frames_per_second()
 	var fd := _focus_dist()
 	var g := grade_at(fd)
 	if follow_r.is_empty() and trainer.connected:

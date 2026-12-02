@@ -166,7 +166,7 @@ func _drives() -> void:
 
 func _water() -> void:
 	var mat := ShaderMaterial.new()
-	mat.shader = load("res://shaders/water.gdshader")
+	mat.shader = load("res://shaders/water_mobile.gdshader" if main.is_mobile else "res://shaders/water.gdshader")
 	mat.set_shader_parameter("shallow_color", Color(0.22, 0.38, 0.30))   # prairie pond, not tropical
 	mat.set_shader_parameter("deep_color", Color(0.04, 0.12, 0.12))
 	for pond in data["water"]:
