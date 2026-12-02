@@ -13,3 +13,4 @@ worlds/*
 !worlds/central_park/
 worlds/central_park/src/*
 !worlds/central_park/src/route.gpx
+__pycache__/
