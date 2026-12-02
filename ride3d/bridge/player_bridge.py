@@ -114,11 +114,15 @@ async def main() -> int:
     out = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     dest = ("127.0.0.1", int(cfg["udp_port"]))
     latest = {"d": 0.0, "v": 0.0, "p": 0, "c": 0.0, "t": 0.0}
+    rideon_out: list[int] = []
 
     def position() -> tuple[float, float, int, float]:
         while True:
             try:
                 msg = json.loads(inbox.recv(4096))
+                if "rideon_to" in msg:          # Godot asked us to give a ride-on
+                    rideon_out.append(int(msg["rideon_to"]))
+                    continue
                 latest.update(msg)
                 latest["t"] = time.time()
             except (BlockingIOError, ValueError):
@@ -131,9 +135,16 @@ async def main() -> int:
 
     def on_tick(tick) -> None:
         nonlocal last_report
+        for to_id in rideon_out:
+            ok = driver.give_rideon(to_id)
+            print(f"{time.strftime('%H:%M:%S')} gave ride-on to {names.get(to_id)}: {'ok' if ok else 'FAILED'}", flush=True)
+        rideon_out.clear()
+        got = [{"from_id": rid, "from": name or names.get(rid)} for rid, name in tick.rideons]
+        for g in got:
+            print(f"{time.strftime('%H:%M:%S')} received ride-on from {g['from']}", flush=True)
         riders = [{"id": o.rider_id, "name": names.get(o.rider_id), "x": o.x, "y": o.y_altitude, "z": o.z,
                    "distance": o.distance_m, "power": o.power} for o in tick.others]
-        out.sendto(json.dumps({"t": time.time(), "me": my_name, "riders": riders}).encode(), dest)
+        out.sendto(json.dumps({"t": time.time(), "me": my_name, "riders": riders, "rideons": got}).encode(), dest)
         if time.time() - last_report > 10:
             last_report = time.time()
             print(f"{time.strftime('%H:%M:%S')} player at {tick.distance_m:.0f} m, "

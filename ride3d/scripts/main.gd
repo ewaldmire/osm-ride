@@ -83,6 +83,10 @@ var live_out_port := 47002  # --out-port=N    (our position to the bridge)
 var start_dist := -1.0      # --start=metres along the route
 var live_send_t := 0.0
 var my_name := "You"   # replaced by the account name the bridge rides as
+var rideons_received := 0
+var rideon_toast: Label
+var rideon_toast_t := 0.0
+var rideon_test_at := -1.0   # --rideon-after=N: give one automatically (testing)
 var live_by_id := {}
 var live_last_packet := -100.0
 var roster_text: RichTextLabel
@@ -180,6 +184,8 @@ func _ready() -> void:
 			live_port = int(a.substr(12))
 		elif a.begins_with("--out-port="):
 			live_out_port = int(a.substr(11))
+		elif a.begins_with("--rideon-after="):
+			rideon_test_at = float(a.substr(15))
 		elif a.begins_with("--cam="):
 			cam_mode = int(a.substr(6))
 		elif a.begins_with("--start="):
@@ -882,6 +888,9 @@ func _process(dt: float) -> void:
 	if live_mode:
 		_poll_live()
 		live_send_t += dt
+		if rideon_test_at > 0.0 and elapsed > rideon_test_at:
+			rideon_test_at = -1.0
+			_give_rideon()
 		if follow_name == "" and live_send_t >= 0.25:
 			live_send_t = 0.0
 			var pw: float = trainer.power if trainer.connected else _physics_power(player_speed, grade_at(player_dist))
@@ -898,6 +907,10 @@ func _process(dt: float) -> void:
 		_place_rider(r, d, player_speed, dt)
 	_update_camera(dt)
 	_update_hud()
+	if rideon_toast_t > 0.0:
+		rideon_toast_t -= dt
+		if rideon_toast_t <= 0.0:
+			rideon_toast.visible = false
 
 
 # ----------------------------------------------------------------------------- live -------
@@ -910,6 +923,9 @@ func _poll_live() -> void:
 		live_last_packet = elapsed
 		if data.has("me"):
 			my_name = str(data["me"])
+		for ro in data.get("rideons", []):
+			rideons_received += 1
+			_show_toast("RIDE ON!  from %s" % str(ro["from"]))
 		for rd in data["riders"]:
 			_apply_live(rd)
 	# Drop riders zoffline stopped reporting.
@@ -1069,6 +1085,9 @@ func _unhandled_input(event: InputEvent) -> void:
 				target_speed = maxf(target_speed - 1.0, 0.0)
 			KEY_T:
 				_toggle_trainer()
+			KEY_R:
+				if live_mode:
+					_give_rideon()
 			KEY_ESCAPE:
 				get_tree().quit()
 	elif event is InputEventMouseButton:
@@ -1199,6 +1218,10 @@ func _touch_button(parent: Node, text: String, pos: Vector2, sz: Vector2, cb: Ca
 func _build_touch_ui(layer: CanvasLayer) -> void:
 	var y := 900.0 - 110.0
 	_touch_button(layer, "Trainer", Vector2(1600 - 650, y), Vector2(170, 86), func(): trainer_panel.visible = not trainer_panel.visible)
+	if live_mode:
+		_touch_button(layer, "Ride On", Vector2(1600 - 850, y), Vector2(185, 86), _give_rideon)
+	rideon_toast = _label(layer, "", Vector2(560, 160), 34, Color(1.0, 0.75, 0.2))
+	rideon_toast.visible = false
 	_touch_button(layer, "Camera", Vector2(1600 - 465, y), Vector2(150, 86), _cycle_camera)
 	_touch_button(layer, "−", Vector2(1600 - 300, y), Vector2(130, 86), func(): target_speed = maxf(target_speed - 1.0, 0.0))
 	_touch_button(layer, "+", Vector2(1600 - 155, y), Vector2(130, 86), func(): target_speed = minf(target_speed + 1.0, 20.0))
@@ -1215,6 +1238,30 @@ func _build_touch_ui(layer: CanvasLayer) -> void:
 	trainer_btn_label.set_meta("button", connect_btn)
 	_touch_button(trainer_panel, "Close", Vector2(450, 210), Vector2(180, 80), func(): trainer_panel.visible = false)
 	trainer_status = _label(trainer_panel, "Not connected", Vector2(30, 310), 22, Color(0.75, 0.85, 1.0))
+
+
+## Give a ride-on to the nearest live rider (by gap along the route).
+func _give_rideon() -> void:
+	var best: Dictionary = {}
+	var best_gap := INF
+	for r in riders:
+		if not r.get("live", false):
+			continue
+		var gap := absf(fposmod(float(r["d_render"]) - player_dist + lap_len * 0.5, lap_len) - lap_len * 0.5)
+		if gap < best_gap:
+			best_gap = gap
+			best = r
+	if best.is_empty():
+		_show_toast("Nobody nearby to give a ride-on to")
+		return
+	live_out.put_packet(JSON.stringify({"rideon_to": int(best["id"])}).to_utf8_buffer())
+	_show_toast("You gave %s a ride-on" % str(best["name"]))
+
+
+func _show_toast(text: String) -> void:
+	rideon_toast.text = text
+	rideon_toast.visible = true
+	rideon_toast_t = 4.0
 
 
 func _cycle_camera() -> void:
@@ -1278,7 +1325,8 @@ func _update_roster() -> void:
 		rows.append([gap, r])
 	rows.sort_custom(func(a, b): return a[0] > b[0])
 	if follow_name == "":
-		lines.append("[color=#%s]●[/color]  %s (you)" % [(riders[0]["color"] as Color).to_html(false), my_name])
+		var ro := ("   [color=#ffbf33]%d ride-ons[/color]" % rideons_received) if rideons_received > 0 else ""
+		lines.append("[color=#%s]●[/color]  %s (you)%s" % [(riders[0]["color"] as Color).to_html(false), my_name, ro])
 	for row in rows:
 		var r: Dictionary = row[1]
 		var extra := "   %+d m" % int(row[0])

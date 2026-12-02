@@ -14,10 +14,16 @@ from __future__ import annotations
 
 import asyncio
 import math
+import socket
+import threading
 import time
+
+import requests
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from . import crypto
+from .crypto import ChannelType, DeviceType, InitializationVector
 from .proto import udp_node_msgs_pb2
 from .session import ZofflineSession
 from .tcp_channel import open_tcp_hello
@@ -51,6 +57,7 @@ class RideTick:
     z: float
     speed_kmh: float
     others: list[OtherRider] = field(default_factory=list)
+    rideons: list[tuple[int, str]] = field(default_factory=list)   # (from player id, "First Last")
 
 
 class RideDriver:
@@ -95,16 +102,71 @@ class RideDriver:
         self.course = course
         self.position_source = position_source
         self._stop = False
+        self.session: ZofflineSession | None = None
+        self._rideons: list[tuple[int, str]] = []
+        self._rideons_lock = threading.Lock()
 
     def stop(self) -> None:
         self._stop = True
+
+    def give_rideon(self, to_player_id: int) -> bool:
+        """Send a ride-on to another rider, using this session's own login token (a second
+        login during the session makes zoffline ignore the session's packets)."""
+        if self.session is None or not self.session.access_token:
+            return False
+        r = requests.post(f"{self.session.base_url}/api/profiles/{to_player_id}/activities/0/rideon",
+                          json={"profileId": self.session.player_id},
+                          headers={"Authorization": f"Bearer {self.session.access_token}"},
+                          verify=False, timeout=10)
+        return r.ok
+
+    def _tcp_reader(self, sock, session) -> None:
+        """zoffline pushes world updates (ride-ons, messages, keepalives) down the TCP
+        connection. Each frame is [2-byte length][packet]; the packets carry no sequence
+        number, so we count frames ourselves - the hello ack was 0."""
+        sock.settimeout(1.0)
+        buf = b""
+        sn = 1
+        while not self._stop:
+            try:
+                chunk = sock.recv(65536)
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            if not chunk:
+                return
+            buf += chunk
+            while len(buf) >= 2:
+                size = int.from_bytes(buf[0:2], "big")
+                if len(buf) < 2 + size:
+                    break
+                frame, buf = buf[2:2 + size], buf[2 + size:]
+                iv = InitializationVector(DeviceType.Relay, ChannelType.TcpServer, 0, sn)
+                sn += 1
+                try:
+                    stc = udp_node_msgs_pb2.ServerToClient()
+                    stc.ParseFromString(crypto.decode_packet(frame, session.key, iv).payload[:-4])
+                except Exception:
+                    continue
+                for upd in stc.updates:
+                    if upd.wa_type == udp_node_msgs_pb2.WA_TYPE.WAT_RIDE_ON:
+                        ro = udp_node_msgs_pb2.RideOn()
+                        try:
+                            ro.ParseFromString(upd.payload)
+                        except Exception:
+                            continue
+                        with self._rideons_lock:
+                            self._rideons.append((ro.player_id, f"{ro.firstName} {ro.lastName}".strip()))
 
     async def run(self, on_tick: Callable[[RideTick], None]) -> None:
         session = ZofflineSession(self.base_url, self.username, self.password)
         await asyncio.to_thread(session.signup, self.first_name, self.last_name)
         await asyncio.to_thread(session.connect)
 
+        self.session = session
         tcp_sock, hello_ack = await asyncio.to_thread(open_tcp_hello, session, self.tcp_port_override)
+        threading.Thread(target=self._tcp_reader, args=(tcp_sock, session), daemon=True).start()
         udp_port = 3024 if self.tcp_port_override else hello_ack.udp_config.relay_addresses[0].port
         udp = UdpChannel(session, session.tcp_host, udp_port)
 
@@ -233,8 +295,10 @@ class RideDriver:
                     del seen[rid]
                 others = [o for _t, o in seen.values()]
 
+                with self._rideons_lock:
+                    rideons, self._rideons = self._rideons, []
                 on_tick(RideTick(distance_m=distance_m, x=x, y_altitude=y_altitude, z=z,
-                                  speed_kmh=self.speed_kmh, others=others))
+                                  speed_kmh=self.speed_kmh, others=others, rideons=rideons))
 
                 await asyncio.sleep(self.tick_seconds)
                 if ext is None:
