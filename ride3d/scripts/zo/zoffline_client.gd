@@ -231,7 +231,8 @@ func _process(_dt: float) -> void:
 			if id == 0 or id == player_id:
 				continue
 			_others[id] = {"x": PB.get_float(s, 25), "y": PB.get_float(s, 26), "z": PB.get_float(s, 27),
-				"distance": PB.get_int(s, 3), "power": PB.get_int(s, 12), "t": now}
+				"distance": PB.get_int(s, 3), "power": PB.get_int(s, 12), "t": now,
+				"wt": PB.get_int(s, 2), "speed": PB.get_int(s, 6) / 3600000.0}   # sender's time; mm/h -> m/s
 			if not _names.has(id):
 				_fetch_name(id)
 	_tcp.poll()
@@ -274,7 +275,7 @@ func take_packet():
 	for id in _others:
 		var o: Dictionary = _others[id]
 		riders.append({"id": id, "name": _names.get(id, "Rider %d" % id), "x": o["x"], "y": o["y"], "z": o["z"],
-			"distance": o["distance"], "power": o["power"]})
+			"distance": o["distance"], "power": o["power"], "wt": o["wt"], "speed": o["speed"]})
 	var got := _rideons_in
 	_rideons_in = []
 	return {"me": my_name, "riders": riders, "rideons": got}

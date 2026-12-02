@@ -1091,14 +1091,9 @@ func _apply_live(rd: Dictionary) -> void:
 	var gp := Vector3(float(rd["x"]) * 0.01 - live_origin.x, 0.0, float(rd["z"]) * 0.01 - live_origin.y)
 	var r: Dictionary = live_by_id.get(id, {})
 	if r.is_empty():
-		var c := Cyclist.new()
-		var col: Color = LIVE_COLORS[id % LIVE_COLORS.size()]
+		var c := _cyclist_for_account(id)
+		var col: Color = c.jersey
 		c.display_name = str(rd["name"])
-		c.jersey = col
-		c.frame_color = [Color(0.1, 0.1, 0.12), Color(0.8, 0.8, 0.82), Color(0.75, 0.1, 0.1)][id % 3]
-		c.helmet_color = [Color(0.95, 0.95, 0.95), col, Color(0.1, 0.1, 0.1)][(id / 3) % 3]
-		c.skin = [Color(0.86, 0.66, 0.53), Color(0.55, 0.38, 0.27), Color(0.72, 0.52, 0.40)][(id / 2) % 3]
-		c.crank = rng.randf() * TAU
 		add_child(c)
 		r = {"node": c, "live": true, "id": id, "name": str(rd["name"]), "color": col, "lean": 0.0,
 			"lane": 0.7 + float(id % 5) * 0.45, "idx": -1, "d_target": 0.0, "d_render": 0.0,
@@ -1132,6 +1127,12 @@ func _apply_live(rd: Dictionary) -> void:
 				r["speed"] = lerpf(float(r["speed"]), clampf(delta / since, 0.0, 30.0), 0.6)
 			r["d_target"] = prev + delta
 			r["t_change"] = elapsed
+			if rd.has("wt"):
+				# predict from when the rider SENT this position, at the speed they reported -
+				# predicting from when we happened to receive it left riders ~1 s behind
+				r["wt"] = int(rd["wt"])
+				if float(rd.get("speed", 0.0)) > 0.1:
+					r["speed"] = float(rd["speed"])
 	r["idx"] = idx
 	(r["node"] as Cyclist).cadence = 80.0 + clampf(float(r["power"]) / 20.0, 0.0, 15.0)
 
@@ -1139,7 +1140,10 @@ func _apply_live(rd: Dictionary) -> void:
 ## Dead-reckon between server updates and ease toward the latest known position.
 func _advance_live(r: Dictionary, dt: float) -> void:
 	var spd: float = r["speed"]
-	var predicted: float = float(r["d_target"]) + spd * minf(elapsed - float(r["t_change"]), 1.5)
+	var age := minf(elapsed - float(r["t_change"]), 1.5)
+	if r.has("wt"):
+		age = clampf((zo.world_time_ms() - int(r["wt"])) / 1000.0, 0.0, 2.0)
+	var predicted: float = float(r["d_target"]) + spd * age
 	var dr: float = r["d_render"]
 	var err := predicted - dr
 	if absf(err) > 60.0:
@@ -1565,6 +1569,19 @@ func _connect_from_settings() -> void:
 		server_panel.visible = false
 
 
+## Kit for an account, derived from its player id - every client computes the same one, so
+## you look the same on your screen as on everyone else's.
+func _cyclist_for_account(id: int) -> Cyclist:
+	var c := Cyclist.new()
+	var col: Color = LIVE_COLORS[id % LIVE_COLORS.size()]
+	c.jersey = col
+	c.frame_color = [Color(0.1, 0.1, 0.12), Color(0.8, 0.8, 0.82), Color(0.75, 0.1, 0.1)][id % 3]
+	c.helmet_color = [Color(0.95, 0.95, 0.95), col, Color(0.1, 0.1, 0.1)][(id / 3) % 3]
+	c.skin = [Color(0.86, 0.66, 0.53), Color(0.55, 0.38, 0.27), Color(0.72, 0.52, 0.40)][(id / 2) % 3]
+	c.crank = rng.randf() * TAU
+	return c
+
+
 ## Switch from the pretend group to real riders from zoffline.
 func _go_live() -> void:
 	live_mode = true
@@ -1575,6 +1592,15 @@ func _go_live() -> void:
 			riders.remove_at(k)
 	rideon_btn.visible = true
 	lap_start_t = -1.0
+	# wear this account's kit (the same colours other riders see us in)
+	var me: Dictionary = riders[0]
+	var old: Node3D = me["node"]
+	var c := _cyclist_for_account(zo.player_id)
+	c.transform = old.transform
+	add_child(c)
+	old.queue_free()
+	me["node"] = c
+	me["color"] = c.jersey
 
 
 func _cycle_camera() -> void:
