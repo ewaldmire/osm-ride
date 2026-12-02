@@ -15,5 +15,3 @@ app/release/
 # local dev dependencies (pip --target)
 linux-client/.dev-deps/
 
-# Zwift-derived route data, built locally from your own recordings - not published
-linux-client/osm_ride_linux/zwift/data/

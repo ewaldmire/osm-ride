@@ -14,5 +14,3 @@ worlds/*
 worlds/central_park/src/*
 !worlds/central_park/src/route.gpx
 __pycache__/
-# built locally from your own Zwift recordings (tools/import_zwift_ride.sh) - not published
-data/
