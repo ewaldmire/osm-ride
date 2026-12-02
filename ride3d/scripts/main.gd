@@ -82,8 +82,28 @@ var live_out := PacketPeerUDP.new()   # our position -> player_bridge.py
 var live_out_port := 47002  # --out-port=N    (our position to the bridge)
 var start_dist := -1.0      # --start=metres along the route
 var live_send_t := 0.0
+var bridge_mode := false   # started with --live/--follow: positions go to a local Python bridge
+var live_log_t := 0.0
 var my_name := "You"   # replaced by the account name the bridge rides as
 var imperial := true    # miles/mph/feet by default; --metric for km/kmh/m
+
+# Direct zoffline connection (no bridge) - see scripts/zo/.
+const ZwiftRoute = preload("res://scripts/zo/zwift_route.gd")
+const OWN_COURSE := 250            # course id for our own worlds (Zwift's are all small numbers)
+var settings_path := "user://server.cfg"   # --settings=<name> uses user://<name>.cfg (testing)
+var zo: Node
+var zroute = null                  # real Zwift road data for this world (null for our own worlds)
+var settings := ConfigFile.new()
+var server_panel: Panel
+var server_fields := {}
+var server_status: Label
+var world_select: OptionButton
+var rideon_btn: Button
+var zo_send_t := 0.0
+var ridden_m := 0.0
+var lap_start_t := -1.0
+var lap_energy := 0.0
+var prev_lap_dist := -1.0
 var rideons_received := 0
 var rideon_toast: Label
 var rideon_toast_t := 0.0
@@ -174,15 +194,29 @@ func _ready() -> void:
 	is_mobile = OS.has_feature("mobile") or "--as-mobile" in OS.get_cmdline_user_args()
 	# Eafoamsay Ircuitcay (res://data/) rides a real Zwift route so riders on the real Zwift
 	# client can see us; fall back to Central Park if it's missing.
-	if is_mobile or not FileAccess.file_exists("res://data/route.json"):
+	if not FileAccess.file_exists("res://data/route.json"):
 		world_dir = "res://worlds/central_park/"
+	if is_mobile:
 		DisplayServer.screen_set_keep_on(true)
 		Engine.max_fps = 30   # steady 30 beats a 60 that thermal-throttles mid-workout
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--settings="):
+			settings_path = "user://%s.cfg" % a.substr(11)
+	settings.load(settings_path)
+	match str(settings.get_value("server", "world", "")):
+		"central_park":
+			world_dir = "res://worlds/central_park/"
+		"eafoamsay":
+			if FileAccess.file_exists("res://data/route.json"):
+				world_dir = "res://data/"
+	zo = load("res://scripts/zo/zoffline_client.gd").new()
+	add_child(zo)
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--shots="):
 			shots_dir = a.substr(8)
 		elif a == "--live":
 			live_mode = true
+			bridge_mode = true
 		elif a.begins_with("--live-port="):
 			live_port = int(a.substr(12))
 		elif a.begins_with("--out-port="):
@@ -230,6 +264,14 @@ func _ready() -> void:
 	print("world built in %d ms" % (Time.get_ticks_msec() - t0))
 	loading_layer.queue_free()
 	world_ready = true
+	zroute = ZwiftRoute.load_from(world_dir + "zwift_route.json")
+	zo.status.connect(func(t: String):
+		server_status.text = t
+		print("zoffline: ", t))
+	if settings.get_value("server", "autoconnect", false):
+		settings.set_value("server", "autoconnect", false)
+		settings.save(settings_path)
+		_connect_from_settings()
 	if "--trainer" in OS.get_cmdline_user_args():
 		_toggle_trainer()
 		trainer_panel.visible = true
@@ -789,7 +831,7 @@ func _build_grass() -> void:
 	for start in range(0, n_pts, chunk_len):
 		var xfs: Array[Transform3D] = []
 		var cus: Array[Color] = []
-		for k in 2600:
+		for k in (900 if is_mobile else 2600):
 			var i := start + g.randi_range(0, chunk_len - 1)
 			if i >= n_pts or bridge[i] == 1:
 				continue
@@ -890,17 +932,24 @@ func _process(dt: float) -> void:
 	else:
 		player_speed = lerpf(player_speed, target_speed, clampf(dt * 1.5, 0.0, 1.0))
 	player_dist = fposmod(player_dist + player_speed * dt, lap_len)
+	ridden_m += player_speed * dt
+	_lap_bookkeeping(dt)
 	if live_mode:
 		_poll_live()
 		live_send_t += dt
 		if rideon_test_at > 0.0 and elapsed > rideon_test_at:
 			rideon_test_at = -1.0
 			_give_rideon()
-		if follow_name == "" and live_send_t >= 0.25:
+		if bridge_mode and follow_name == "" and live_send_t >= 0.25:
 			live_send_t = 0.0
 			var pw: float = trainer.power if trainer.connected else _physics_power(player_speed, grade_at(player_dist))
 			var cad: float = trainer.cadence if trainer.connected else 88.0
 			live_out.put_packet(JSON.stringify({"d": player_dist, "v": player_speed * 3.6, "p": int(pw), "c": cad}).to_utf8_buffer())
+		zo_send_t += dt
+		if zo.connected and follow_name == "" and zo_send_t >= 0.5:
+			zo_send_t = 0.0
+			var pw2: float = trainer.power if trainer.connected else _physics_power(player_speed, grade_at(player_dist))
+			zo.send_state(_my_state(pw2, trainer.cadence if trainer.connected else 88.0))
 	for k in riders.size():
 		var r: Dictionary = riders[k]
 		if r.get("live", false):
@@ -921,18 +970,32 @@ func _process(dt: float) -> void:
 # ----------------------------------------------------------------------------- live -------
 
 func _poll_live() -> void:
+	var packets := []
 	while live_udp.get_available_packet_count() > 0:
-		var data = JSON.parse_string(live_udp.get_packet().get_string_from_utf8())
+		packets.append(JSON.parse_string(live_udp.get_packet().get_string_from_utf8()))
+	var direct = zo.take_packet()
+	if direct != null:
+		packets.append(direct)
+	for data in packets:
 		if typeof(data) != TYPE_DICTIONARY or not data.has("riders"):
 			continue
 		live_last_packet = elapsed
 		if data.has("me"):
 			my_name = str(data["me"])
 		for ro in data.get("rideons", []):
+			print("ride-on received from ", ro["from"])
 			rideons_received += 1
 			_show_toast("RIDE ON!  from %s" % str(ro["from"]))
 		for rd in data["riders"]:
 			_apply_live(rd)
+	live_log_t += get_process_delta_time()
+	if live_log_t > 10.0:
+		live_log_t = 0.0
+		var names := []
+		for r in riders:
+			if r.get("live", false):
+				names.append("%s (%s)" % [r["name"], fmt_gap(fposmod(float(r["d_render"]) - player_dist + lap_len * 0.5, lap_len) - lap_len * 0.5)])
+		print("live: I am %s, seeing %d: %s" % [my_name, names.size(), ", ".join(names)])
 	# Drop riders zoffline stopped reporting.
 	for id in live_by_id.keys():
 		var r: Dictionary = live_by_id[id]
@@ -990,6 +1053,13 @@ func _apply_live(rd: Dictionary) -> void:
 			cam_snap = true
 	r["seen"] = elapsed
 	r["power"] = int(rd.get("power", 0))
+	# names can arrive after the rider does (looked up asynchronously) - keep them current
+	var nm := str(rd.get("name", r["name"]))
+	if nm != str(r["name"]):
+		r["name"] = nm
+		for ch in (r["node"] as Node).get_children():
+			if ch is Label3D:
+				(ch as Label3D).text = nm
 	var idx := _nearest_index(gp, int(r["idx"]))
 	var along := (gp - Vector3(pts[idx].x, 0, pts[idx].z)).dot(heading_at(float(idx)))
 	var d := fposmod(float(idx) + along, lap_len)
@@ -1185,8 +1255,7 @@ func _build_hud() -> void:
 	roster_text.size = Vector2(316, 40)
 	roster_text.add_theme_font_size_override("normal_font_size", 16)
 	roster_panel.add_child(roster_text)
-	if live_mode:
-		live_status = _label(layer, "", Vector2(1600 * 0.5 - 170, 92), 18, Color(1, 1, 1, 0.85))
+	live_status = _label(layer, "", Vector2(1600 * 0.5 - 170, 92), 18, Color(1, 1, 1, 0.85))
 
 
 # ------------------------------------------------------------------------------ units ---
@@ -1241,8 +1310,10 @@ func _touch_button(parent: Node, text: String, pos: Vector2, sz: Vector2, cb: Ca
 func _build_touch_ui(layer: CanvasLayer) -> void:
 	var y := 900.0 - 110.0
 	_touch_button(layer, "Trainer", Vector2(1600 - 650, y), Vector2(170, 86), func(): trainer_panel.visible = not trainer_panel.visible)
-	if live_mode:
-		_touch_button(layer, "Ride On", Vector2(1600 - 850, y), Vector2(185, 86), _give_rideon)
+	rideon_btn = _touch_button(layer, "Ride On", Vector2(1600 - 850, y), Vector2(185, 86), _give_rideon)
+	rideon_btn.visible = live_mode
+	_touch_button(layer, "Server", Vector2(1600 - 1040, y), Vector2(175, 86), func(): server_panel.visible = not server_panel.visible)
+	_build_server_panel(layer)
 	rideon_toast = _label(layer, "", Vector2(560, 160), 34, Color(1.0, 0.75, 0.2))
 	rideon_toast.visible = false
 	_touch_button(layer, "Camera", Vector2(1600 - 465, y), Vector2(150, 86), _cycle_camera)
@@ -1263,6 +1334,38 @@ func _build_touch_ui(layer: CanvasLayer) -> void:
 	trainer_status = _label(trainer_panel, "Not connected", Vector2(30, 310), 22, Color(0.75, 0.85, 1.0))
 
 
+## Our PlayerState for zoffline. On a real Zwift route we send Zwift's own road positions
+## (so real Zwift clients draw us on the road); on our own worlds, world metres on course 250.
+func _my_state(pw: float, cad: float) -> Dictionary:
+	var s := {"distance": int(ridden_m), "speed_mps": player_speed, "power": int(pw), "cadence_rpm": cad}
+	if zroute != null:
+		s.merge(zroute.state_at(player_dist * zroute.total / lap_len))
+		s["world"] = 6
+		s["route"] = zroute.route_id
+	else:
+		var p := route_at(player_dist)
+		s.merge({"x": p.x * 100.0, "y": p.y * 100.0, "z": p.z * 100.0, "roadTime": maxi(1, int(player_dist * 10.0)),
+			"roadPosition": 0, "f19": (393299 & ~0xFF0000) | (OWN_COURSE << 16) | 4, "aux3": 16828703,
+			"heading": 0, "world": OWN_COURSE, "route": 0})
+	return s
+
+
+## Post a lap to zoffline (same leaderboard as the real client) each time we cross the line.
+func _lap_bookkeeping(dt: float) -> void:
+	var pw: float = trainer.power if trainer.connected else _physics_power(player_speed, grade_at(player_dist))
+	lap_energy += pw * dt
+	var crossed := prev_lap_dist > lap_len * 0.8 and player_dist < lap_len * 0.2
+	prev_lap_dist = player_dist
+	if not crossed:
+		return
+	if lap_start_t >= 0.0 and zo.connected and zroute != null and zroute.lap_segment_id != 0:
+		var secs := elapsed - lap_start_t
+		zo.post_lap(zroute.lap_segment_id, int(secs * 1000.0), int(lap_energy / maxf(secs, 1.0)))
+		_show_toast("Lap: %d:%02d" % [int(secs) / 60, int(secs) % 60])
+	lap_start_t = elapsed
+	lap_energy = 0.0
+
+
 ## Give a ride-on to the nearest live rider (by gap along the route).
 func _give_rideon() -> void:
 	var best: Dictionary = {}
@@ -1277,7 +1380,10 @@ func _give_rideon() -> void:
 	if best.is_empty():
 		_show_toast("Nobody nearby to give a ride-on to")
 		return
-	live_out.put_packet(JSON.stringify({"rideon_to": int(best["id"])}).to_utf8_buffer())
+	if zo.connected:
+		zo.give_rideon(int(best["id"]))
+	else:
+		live_out.put_packet(JSON.stringify({"rideon_to": int(best["id"])}).to_utf8_buffer())
 	_show_toast("You gave %s a ride-on" % str(best["name"]))
 
 
@@ -1285,6 +1391,91 @@ func _show_toast(text: String) -> void:
 	rideon_toast.text = text
 	rideon_toast.visible = true
 	rideon_toast_t = 4.0
+
+
+# --------------------------------------------------------------------------- server ---
+
+func _build_server_panel(layer: CanvasLayer) -> void:
+	server_panel = _panel(Vector2(800 - 390, 70), Vector2(780, 700))
+	server_panel.visible = false
+	layer.add_child(server_panel)
+	_label(server_panel, "zoffline server", Vector2(30, 18), 38, Color(1.0, 0.85, 0.3))
+	var rows := [["host", "Server address", "e.g. 192.168.1.20", false], ["https_port", "HTTPS port", "443", false],
+		["tcp_port", "TCP port", "3025", false], ["udp_port", "UDP port", "3024", false],
+		["username", "Username", "you@example.com", false], ["password", "Password", "", true]]
+	var yy := 82.0
+	for row in rows:
+		_label(server_panel, row[1], Vector2(30, yy + 8), 22, Color(1, 1, 1, 0.85))
+		var e := LineEdit.new()
+		e.position = Vector2(250, yy)
+		e.size = Vector2(500, 50)
+		e.placeholder_text = row[2]
+		e.secret = row[3]
+		e.add_theme_font_size_override("font_size", 22)
+		var default_val: String = row[2] if row[0].ends_with("port") else ""
+		e.text = str(settings.get_value("server", row[0], default_val))
+		server_panel.add_child(e)
+		server_fields[row[0]] = e
+		yy += 62.0
+	_label(server_panel, "World", Vector2(30, yy + 8), 22, Color(1, 1, 1, 0.85))
+	world_select = OptionButton.new()
+	world_select.position = Vector2(250, yy)
+	world_select.size = Vector2(500, 50)
+	world_select.add_theme_font_size_override("font_size", 22)
+	world_select.add_item("Eafoamsay Ircuitcay (rides with Zwift)")
+	world_select.add_item("Central Park (our own world)")
+	world_select.selected = 1 if world_dir.contains("central_park") else 0
+	world_select.disabled = not FileAccess.file_exists("res://data/route.json")
+	server_panel.add_child(world_select)
+	server_status = _label(server_panel, "Not connected", Vector2(30, yy + 72), 22, Color(0.75, 0.85, 1.0))
+	_touch_button(server_panel, "Connect", Vector2(30, 600), Vector2(240, 80), _on_connect_pressed)
+	_touch_button(server_panel, "Disconnect", Vector2(285, 600), Vector2(240, 80), _on_disconnect_pressed)
+	_touch_button(server_panel, "Close", Vector2(540, 600), Vector2(210, 80), func(): server_panel.visible = false)
+
+
+func _on_disconnect_pressed() -> void:
+	zo.disconnect_server()
+	server_status.text = "Disconnected"
+
+
+func _on_connect_pressed() -> void:
+	for k in server_fields:
+		settings.set_value("server", k, (server_fields[k] as LineEdit).text.strip_edges())
+	var want := "central_park" if world_select.selected == 1 else "eafoamsay"
+	settings.set_value("server", "world", want)
+	var have := "central_park" if world_dir.contains("central_park") else "eafoamsay"
+	if want != have:
+		# switching worlds rebuilds the scene; connect again once it's loaded
+		settings.set_value("server", "autoconnect", true)
+		settings.save(settings_path)
+		get_tree().reload_current_scene()
+		return
+	settings.save(settings_path)
+	_connect_from_settings()
+
+
+func _connect_from_settings() -> void:
+	zo.host = str(settings.get_value("server", "host", ""))
+	zo.https_port = int(settings.get_value("server", "https_port", "443"))
+	zo.tcp_port = int(settings.get_value("server", "tcp_port", "3025"))
+	zo.udp_port = int(settings.get_value("server", "udp_port", "3024"))
+	zo.username = str(settings.get_value("server", "username", ""))
+	zo.password = str(settings.get_value("server", "password", ""))
+	if await zo.connect_server():
+		_go_live()
+		server_panel.visible = false
+
+
+## Switch from the pretend group to real riders from zoffline.
+func _go_live() -> void:
+	live_mode = true
+	for k in range(riders.size() - 1, 0, -1):
+		var r: Dictionary = riders[k]
+		if not r.get("live", false):
+			(r["node"] as Node).queue_free()
+			riders.remove_at(k)
+	rideon_btn.visible = true
+	lap_start_t = -1.0
 
 
 func _cycle_camera() -> void:
