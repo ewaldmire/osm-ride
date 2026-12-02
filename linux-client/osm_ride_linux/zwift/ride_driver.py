@@ -120,6 +120,15 @@ class RideDriver:
                           verify=False, timeout=10)
         return r.ok
 
+    def api_post(self, path: str, data: bytes, content_type: str = "application/x-protobuf-lite"):
+        """POST to zoffline as this session's player (its own token - see give_rideon)."""
+        if self.session is None or not self.session.access_token:
+            return None
+        return requests.post(f"{self.session.base_url}{path}", data=data,
+                             headers={"Authorization": f"Bearer {self.session.access_token}",
+                                      "Content-Type": content_type},
+                             verify=False, timeout=10)
+
     def _tcp_reader(self, sock, session) -> None:
         """zoffline pushes world updates (ride-ons, messages, keepalives) down the TCP
         connection. Each frame is [2-byte length][packet]; the packets carry no sequence
@@ -233,7 +242,7 @@ class RideDriver:
                 # even though the server's broadcast-inclusion check doesn't care about them.
                 state.f19 = 393299
                 state.world = 6
-                state.route = -249285615
+                state.route = getattr(self.route, "route_id", None) or -249285615
                 state.aux3 = 16828703
                 if self.course is not None:
                     # course id lives in bits 16-23 of f19; bit 2 = riding forward

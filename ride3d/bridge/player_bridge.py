@@ -26,7 +26,7 @@ from pathlib import Path
 import requests
 import urllib3
 
-from osm_ride_linux.zwift.proto import profile_pb2
+from osm_ride_linux.zwift.proto import profile_pb2, segment_result_pb2
 from osm_ride_linux.zwift.ride_driver import RideDriver
 from osm_ride_linux.zwift.xyz_route import WorldRoute, XyzRoute
 
@@ -99,10 +99,12 @@ async def main() -> int:
     cfg_path = Path(args[0]) if args else HERE / "config.json"
     cfg = json.loads(cfg_path.read_text())
     world = cfg.get("world", "central_park")
-    if world == "seafoam":
-        # Zwift's Watopia (course 6): ride the recorded Seafoam route with its real road
-        # fields so real Zwift clients draw us on the road.
-        route, course = XyzRoute(), None
+    imported = HERE.parent / "worlds" / world / "zwift_route.json"
+    if world == "seafoam" or imported.exists():
+        # A Zwift world (e.g. Watopia, course 6): ride a recording of a real-Zwift ride with its
+        # real road fields so real Zwift clients draw us on the road. "seafoam" is the bundled
+        # one; others come from tools/import_zwift_ride.sh.
+        route, course = (XyzRoute(imported) if imported.exists() else XyzRoute()), None
     else:
         route, course = WorldRoute(HERE.parent / "worlds" / world / "route.json"), int(cfg.get("course", 250))
     if "--publish-profile" in sys.argv:
@@ -135,11 +137,39 @@ async def main() -> int:
         return float(latest["d"]), float(latest["v"]), int(latest["p"]), float(latest["c"])
 
     last_report = 0.0
+    lap = {"start": None, "prev_d": None, "energy": 0.0, "prev_t": None}
+    lap_segment_id = cfg.get("lap_segment_id_override") or getattr(route, "lap_segment_id", None)
     first, last = cfg.get("player_first", ""), cfg.get("player_last", "")
+
+    def lap_bookkeeping(d: float) -> None:
+        """Post a lap time (like the real client does) each time we cross the start line."""
+        now = time.time()
+        if lap["prev_t"] is not None:
+            lap["energy"] += float(latest["p"]) * (now - lap["prev_t"])
+        lap["prev_t"] = now
+        total = route.total_distance
+        crossed = lap["prev_d"] is not None and lap["prev_d"] > 0.8 * total and d < 0.2 * total
+        lap["prev_d"] = d
+        if not crossed:
+            return
+        if lap["start"] is not None and lap_segment_id is not None:
+            elapsed = now - lap["start"]
+            res = segment_result_pb2.SegmentResult(
+                player_id=driver.session.player_id, server_realm=1, course_id=1, segment_id=lap_segment_id,
+                first_name=(first[:1] or "?"), last_name=last or first, elapsed_ms=int(elapsed * 1000),
+                power_source_model=1, weight_in_grams=int(cfg.get("player_weight_kg", 75) * 1000),
+                avg_power=int(lap["energy"] / max(elapsed, 1)), is_male=True,
+                time="1970-01-13T14:15:16Z", activity_id=-1)
+            r = driver.api_post("/api/segment-results", res.SerializeToString())
+            print(f"{time.strftime('%H:%M:%S')} lap {elapsed / 60:.1f} min, {res.avg_power} W avg -> "
+                  f"{'posted' if r is not None and r.ok else 'FAILED'}", flush=True)
+        lap["start"] = now
+        lap["energy"] = 0.0
     my_name = f"{first} {last}".strip() or cfg["player_username"].split("@")[0]
 
     def on_tick(tick) -> None:
         nonlocal last_report
+        lap_bookkeeping(tick.distance_m)
         for to_id in rideon_out:
             ok = driver.give_rideon(to_id)
             print(f"{time.strftime('%H:%M:%S')} gave ride-on to {names.get(to_id)}: {'ok' if ok else 'FAILED'}", flush=True)

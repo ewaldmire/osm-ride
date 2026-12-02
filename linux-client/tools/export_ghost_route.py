@@ -27,6 +27,9 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("ghost")
     ap.add_argument("--lap-m", type=float, default=3494.0)
+    ap.add_argument("--out", default=str(OUT))
+    ap.add_argument("--lap-segment-id", type=int, default=None,
+                    help="zoffline segment id the real client posts lap times under, if known")
     args = ap.parse_args()
     g = udp_node_msgs_pb2.Ghost()
     g.ParseFromString(Path(args.ghost).read_bytes())
@@ -39,8 +42,10 @@ def main() -> int:
             "roadTime": s.roadTime, "roadPosition": s.roadPosition, "f19": s.f19, "aux3": s.aux3,
             "heading": s.heading,
         })
-    OUT.write_text(json.dumps(out))
-    print(f"wrote {len(out)} samples (0..{out[-1]['distance']} m) to {OUT}")
+    doc = {"route_id": g.states[0].route if g.states else None, "lap_segment_id": args.lap_segment_id,
+           "samples": out}
+    Path(args.out).write_text(json.dumps(doc))
+    print(f"wrote {len(out)} samples (0..{out[-1]['distance']} m, route {doc['route_id']}) to {args.out}")
     return 0
 
 

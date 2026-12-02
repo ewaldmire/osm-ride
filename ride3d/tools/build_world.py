@@ -35,7 +35,7 @@ rng = np.random.default_rng(7)
 
 
 def load_lap():
-    samples = json.loads((ROOT / "data/ghost_seafoam.json").read_text())
+    samples = json.loads(GHOST.read_text())
     pts = [(s["x"] * CM, s["y_altitude"] * CM, s["z"] * CM) for s in samples if s["distance"] <= LAP_M]
     pts = np.array(pts, dtype=np.float64)
     if np.linalg.norm(pts[-1, [0, 2]] - pts[0, [0, 2]]) < 4.0:
@@ -151,6 +151,19 @@ def natural_ground(x, z, dist, base_h, lagoon_c, sea_dir):
 
 
 def main():
+    global GHOST, OUT, LAP_M, LAGOON_AT_M
+    import argparse
+    ap = argparse.ArgumentParser(description="Build a Godot island world around a recorded Zwift ride")
+    ap.add_argument("--ghost-json", default=str(ROOT / "data/ghost_seafoam.json"),
+                    help="samples [{distance, x, y_altitude, z}] in zoffline units (cm)")
+    ap.add_argument("--out", default=str(ROOT / "data"))
+    ap.add_argument("--lap-m", type=float, default=LAP_M)
+    ap.add_argument("--lagoon-at", type=float, default=None,
+                    help="route distance (m) of the boardwalk lagoon; default: the lowest point")
+    args = ap.parse_args()
+    GHOST, OUT, LAP_M = Path(args.ghost_json), Path(args.out), args.lap_m
+    OUT.mkdir(parents=True, exist_ok=True)
+    LAGOON_AT_M = args.lagoon_at
     raw = load_lap()
     centre = raw[:, [0, 2]].mean(axis=0)
     raw[:, 0] -= centre[0]
@@ -160,7 +173,10 @@ def main():
     dense[:, 1] += -dense[:, 1].min() + WATER_MARGIN
     print(f"lap length after smoothing: {lap_len:.1f} m, {len(dense)} points, "
           f"elevation {dense[:,1].min():.1f}..{dense[:,1].max():.1f} m")
-    lagoon_c = (dense[int(LAGOON_AT_M), 0], dense[int(LAGOON_AT_M), 2])
+    if LAGOON_AT_M is None:
+        LAGOON_AT_M = float(np.argmin(dense[:, 1])) if "seafoam" not in str(GHOST) else 2600.0
+    li = int(LAGOON_AT_M) % len(dense)
+    lagoon_c = (dense[li, 0], dense[li, 2])
     # Direction from the island's middle out through the lagoon point = toward the open sea.
     sea_dir = np.array(lagoon_c) / np.linalg.norm(lagoon_c)
 
@@ -203,10 +219,10 @@ def main():
     h = h.astype(np.float32)
     print(f"terrain {nx}x{nz} cells, height {h.min():.1f}..{h.max():.1f} m, {bridge.sum()} m of bridge")
 
-    (ROOT / "data/terrain.f32").write_bytes(h.tobytes())
-    (ROOT / "data/terrain.json").write_text(json.dumps(
+    (OUT / "terrain.f32").write_bytes(h.tobytes())
+    (OUT / "terrain.json").write_text(json.dumps(
         {"x0": xmin, "z0": zmin, "cell": CELL, "nx": nx, "nz": nz}))
-    (ROOT / "data/route.json").write_text(json.dumps({
+    (OUT / "route.json").write_text(json.dumps({
         "lap_length": lap_len,
         # Live positions from zoffline (centimetres) map into this world as
         # godot_x = x_cm * 0.01 - origin_m[0], godot_z = z_cm * 0.01 - origin_m[1].
@@ -238,7 +254,7 @@ def main():
                           round(float(rng.uniform(0, 6.283)), 3),
                           round(float(rng.uniform(0.75, 1.35)), 3),
                           int(kind[i]) if k is None else k])
-    (ROOT / "data/scatter.json").write_text(json.dumps(items))
+    (OUT / "scatter.json").write_text(json.dumps(items))
     print(f"scatter: {len(items)} instances")
 
 

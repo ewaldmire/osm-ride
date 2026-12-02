@@ -36,7 +36,17 @@ def _nonuniform_catmull_rom(p0, p1, p2, p3, t0, t1, t2, t3, t):
 class XyzRoute:
     def __init__(self, json_path: str | Path = _DEFAULT_SEAFOAM_PATH) -> None:
         with open(json_path) as f:
-            samples = json.load(f)
+            data = json.load(f)
+        # Either a bare list of samples (older files) or {"route_id", "lap_segment_id",
+        # "samples"} as written by tools/export_ghost_route.py / ride3d's importer.
+        if isinstance(data, dict):
+            samples = data["samples"]
+            self.route_id = data.get("route_id")
+            self.lap_segment_id = data.get("lap_segment_id")
+        else:
+            samples = data
+            self.route_id = None
+            self.lap_segment_id = None
         points = []
         road = []
         last_d = -1

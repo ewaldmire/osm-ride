@@ -23,6 +23,18 @@ On Android it opens straight into Central Park with touch buttons.
 Worlds you build stay on your machine: `worlds/` is git-ignored except for the public
 Central Park demo. Needs Python 3 with numpy and pillow.
 
+## Ride a real-Zwift route (import your own ride)
+
+Every ride you do in the real Zwift client is saved by zoffline as a recording. Turn one
+into a route for this client - it must cover at least one full lap of a loop:
+
+    tools/import_zwift_ride.sh <zoffline storage>/<player>/ghosts/<course>/<route>/<ride>.bin <name> [zwift-offline.db]
+
+This writes `worlds/<name>/` (git-ignored): the Godot world plus `zwift_route.json`, the
+real road positions the bridge sends so real Zwift clients draw you on the road. Given the
+zoffline database, it also finds the lap segment id your real client posted lap times
+under, and the bridge then posts your lap times to the same leaderboard.
+
 ## Live zoffline mode
 
 `run_live.sh` streams riders from a zoffline server into the client (see
