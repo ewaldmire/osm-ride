@@ -83,6 +83,7 @@ var live_out_port := 47002  # --out-port=N    (our position to the bridge)
 var start_dist := -1.0      # --start=metres along the route
 var live_send_t := 0.0
 var my_name := "You"   # replaced by the account name the bridge rides as
+var imperial := true    # miles/mph/feet by default; --metric for km/kmh/m
 var rideons_received := 0
 var rideon_toast: Label
 var rideon_toast_t := 0.0
@@ -184,6 +185,8 @@ func _ready() -> void:
 			live_port = int(a.substr(12))
 		elif a.begins_with("--out-port="):
 			live_out_port = int(a.substr(11))
+		elif a == "--metric":
+			imperial = false
 		elif a.begins_with("--rideon-after="):
 			rideon_test_at = float(a.substr(15))
 		elif a.begins_with("--cam="):
@@ -1133,12 +1136,12 @@ func _build_hud() -> void:
 	var left := _panel(Vector2(20, 20), Vector2(250, 200))
 	layer.add_child(left)
 	hud_power = _label(left, "0 W", Vector2(18, 8), 44, Color(1.0, 0.85, 0.3))
-	hud_speed = _label(left, "0.0 km/h", Vector2(18, 64), 30)
+	hud_speed = _label(left, fmt_speed(0.0), Vector2(18, 64), 30)
 	hud_grade = _label(left, "0.0 %", Vector2(18, 110), 24, Color(0.75, 0.85, 1.0))
 	hud_cadence = _label(left, "", Vector2(18, 148), 24, Color(0.8, 1.0, 0.8))
 	var top := _panel(Vector2(1600 * 0.5 - 170, 20), Vector2(340, 64))
 	layer.add_child(top)
-	hud_dist = _label(top, "0.00 km", Vector2(18, 12), 30)
+	hud_dist = _label(top, fmt_dist(0.0), Vector2(18, 12), 30)
 	hud_time = _label(top, "0:00", Vector2(220, 12), 30)
 	minimap = load("res://scripts/minimap.gd").new()
 	minimap.position = Vector2(1600 - 300, 20)
@@ -1182,6 +1185,24 @@ func _build_hud() -> void:
 	roster_panel.add_child(roster_text)
 	if live_mode:
 		live_status = _label(layer, "", Vector2(1600 * 0.5 - 170, 92), 18, Color(1, 1, 1, 0.85))
+
+
+# ------------------------------------------------------------------------------ units ---
+
+func fmt_speed(mps: float) -> String:
+	return ("%.1f mph" % (mps * 2.23694)) if imperial else ("%.1f km/h" % (mps * 3.6))
+
+
+func fmt_dist(m: float) -> String:
+	return ("%.2f mi" % (m / 1609.344)) if imperial else ("%.2f km" % (m / 1000.0))
+
+
+## Gap to another rider: feet up close, miles further out (metres/km in metric).
+func fmt_gap(m: float) -> String:
+	if imperial:
+		var ft := m * 3.28084
+		return ("%+d ft" % int(ft)) if absf(ft) < 528.0 else ("%+.2f mi" % (m / 1609.344))
+	return ("%+d m" % int(m)) if absf(m) < 1000.0 else ("%+.2f km" % (m / 1000.0))
 
 
 func _show_loading() -> void:
@@ -1289,16 +1310,16 @@ func _update_hud() -> void:
 	if follow_r.is_empty() and trainer.connected:
 		hud_power.text = "%d W" % int(trainer.power)
 		hud_cadence.text = "%d rpm" % int(trainer.cadence)
-		hud_speed.text = "%.1f km/h" % (player_speed * 3.6)
+		hud_speed.text = fmt_speed(player_speed)
 		trainer_status.text = "Test trainer connected  ·  %d W  ·  %d rpm" % [int(trainer.power), int(trainer.cadence)]
 	elif follow_r.is_empty():
 		hud_power.text = "%d W" % int(_physics_power(player_speed, g))
-		hud_speed.text = "%.1f km/h" % (player_speed * 3.6)
+		hud_speed.text = fmt_speed(player_speed)
 	else:
 		hud_power.text = "%d W" % int(follow_r["power"])
-		hud_speed.text = "%.1f km/h" % (float(follow_r["speed"]) * 3.6)
+		hud_speed.text = fmt_speed(float(follow_r["speed"]))
 	hud_grade.text = "%+.1f %%  grade" % (g * 100.0)
-	hud_dist.text = "%.2f km" % (fd / 1000.0)
+	hud_dist.text = fmt_dist(fd)
 	hud_time.text = "%d:%02d" % [int(elapsed) / 60, int(elapsed) % 60]
 	var xs: Array = []
 	var cs: Array = []
@@ -1326,12 +1347,13 @@ func _update_roster() -> void:
 	rows.sort_custom(func(a, b): return a[0] > b[0])
 	if follow_name == "":
 		var ro := ("   [color=#ffbf33]%d ride-ons[/color]" % rideons_received) if rideons_received > 0 else ""
-		lines.append("[color=#%s]●[/color]  %s (you)%s" % [(riders[0]["color"] as Color).to_html(false), my_name, ro])
+		var me := my_name if my_name == "You" else "%s (you)" % my_name
+		lines.append("[color=#%s]●[/color]  %s%s" % [(riders[0]["color"] as Color).to_html(false), me, ro])
 	for row in rows:
 		var r: Dictionary = row[1]
-		var extra := "   %+d m" % int(row[0])
+		var extra := "   " + fmt_gap(float(row[0]))
 		if r.get("live", false):
-			extra = "   %d W   %+d m" % [int(r["power"]), int(row[0])]
+			extra = "   %d W   %s" % [int(r["power"]), fmt_gap(float(row[0]))]
 		if r == follow_r:
 			extra = "   %d W   ◀ watching" % int(r["power"])
 		lines.append("[color=#%s]●[/color]  %s[color=#aab4c0]%s[/color]" % [(r["color"] as Color).to_html(false), r["name"], extra])

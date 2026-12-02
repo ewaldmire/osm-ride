@@ -41,40 +41,52 @@ def main() -> int:
     if len(st) < 20:
         print("That recording is too short to use.", file=sys.stderr)
         return 2
-    s0 = st[0]
-    lap_end = None
-    for i, s in enumerate(st):
-        if s.distance - s0.distance > 500 and math.hypot(s.x - s0.x, s.z - s0.z) < 2000:  # within 20 m
-            # keep going while we're still getting closer to the start: the lap closes at the
-            # nearest approach, not the first sample inside 20 m
-            lap_end = i
-            while lap_end + 1 < len(st) and math.hypot(st[lap_end + 1].x - s0.x, st[lap_end + 1].z - s0.z) < \
-                    math.hypot(st[lap_end].x - s0.x, st[lap_end].z - s0.z):
-                lap_end += 1
-            break
-    if lap_end is None:
-        gap = math.hypot(st[-1].x - s0.x, st[-1].z - s0.z) / 100
-        print(f"This recording doesn't come back to where it started: it covers "
-              f"{st[-1].distance - s0.distance} m and ends {gap:.0f} m from the start. Ride the full "
-              f"route once in Zwift and import that recording.", file=sys.stderr)
-        return 2
-    lap = st[:lap_end + 1]
-    lap_m = lap[-1].distance - s0.distance
-    lap_s = (lap[-1].worldTime - s0.worldTime) / 1000
-    print(f"lap found: {lap_m} m in {lap_s / 60:.1f} min, route {s0.route}, course {(s0.f19 >> 16) & 255}")
-
+    # Best source for the real start/finish line: lap results your real client posted during
+    # this ride. Each result's timestamp is a moment you were on the line, and finish time minus
+    # lap time is where the first lap began - which also tells us how long the lead-in was.
     lap_segment_id = None
+    results = []
     if args.db and Path(args.db).exists():
         c = sqlite3.connect(f"file:{args.db}?mode=ro", uri=True)
-        rows = c.execute(
-            "SELECT segment_id, elapsed_ms FROM segment_result WHERE player_id = ? AND world_time BETWEEN ? AND ?",
-            (g.player_id or s0.id, st[0].worldTime - 3_600_000, st[-1].worldTime + 3_600_000)).fetchall()
-        laps = [sid for sid, ms in rows if 0.6 * lap_s * 1000 < ms < 1.6 * lap_s * 1000]
-        if laps:
-            lap_segment_id = collections.Counter(laps).most_common(1)[0][0]
-            print(f"lap segment id from your real results: {lap_segment_id}")
-        else:
-            print("no lap results from the real client around this ride; lap times won't be posted")
+        results = c.execute(
+            "SELECT world_time, elapsed_ms, segment_id FROM segment_result "
+            "WHERE player_id = ? AND world_time BETWEEN ? AND ? ORDER BY world_time",
+            (g.player_id or st[0].id, st[0].worldTime, st[-1].worldTime + 5000)).fetchall()
+
+    def nearest(t: int) -> int:
+        return min(range(len(st)), key=lambda k: abs(st[k].worldTime - t))
+
+    if results:
+        wt, ms, sid = results[0]
+        i0, i1 = nearest(wt - ms), nearest(wt)
+        lap_segment_id = collections.Counter(r[2] for r in results).most_common(1)[0][0]
+        lead_in = st[i0].distance - st[0].distance
+        print(f"start/finish line from your real lap results; lead-in {lead_in} m removed; "
+              f"lap segment id {lap_segment_id}")
+    else:
+        i0, i1 = 0, None
+        s0 = st[0]
+        for i, s in enumerate(st):
+            if s.distance - s0.distance > 500 and math.hypot(s.x - s0.x, s.z - s0.z) < 2000:  # within 20 m
+                # close the lap at the nearest approach, not the first sample inside 20 m
+                i1 = i
+                while i1 + 1 < len(st) and math.hypot(st[i1 + 1].x - s0.x, st[i1 + 1].z - s0.z) < \
+                        math.hypot(st[i1].x - s0.x, st[i1].z - s0.z):
+                    i1 += 1
+                break
+        if i1 is None:
+            gap = math.hypot(st[-1].x - s0.x, st[-1].z - s0.z) / 100
+            print(f"This recording doesn't come back to where it started: it covers "
+                  f"{st[-1].distance - s0.distance} m and ends {gap:.0f} m from the start. Ride the full "
+                  f"route once in Zwift and import that recording.", file=sys.stderr)
+            return 2
+        print("no lap results from your real client for this ride: using the recording's own start "
+              "(may include the lead-in), and lap times won't be posted")
+    lap = st[i0:i1 + 1]
+    s0 = lap[0]
+    lap_m = lap[-1].distance - s0.distance
+    lap_s = (lap[-1].worldTime - s0.worldTime) / 1000
+    print(f"lap: {lap_m} m in {lap_s / 60:.1f} min, route {s0.route}, course {(s0.f19 >> 16) & 255}")
 
     out = HERE / "worlds" / args.name
     (out / "src").mkdir(parents=True, exist_ok=True)

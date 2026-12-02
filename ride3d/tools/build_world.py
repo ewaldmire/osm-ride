@@ -1,7 +1,7 @@
 #!/usr/bin/env python3.11
 """Precomputes the world data the Godot client loads at startup.
 
-Inputs: data/ghost_seafoam.json - the real Seafoam Circuit ghost recording (4 laps of a ~3494m
+Inputs: data/ghost_seafoam.json - one lap of the real Seafoam Circuit recording, start line to start line (~3492m
 loop, native zoffline units: centimetres, x/z horizontal, y_altitude vertical).
 
 Outputs (all in metres, Godot axes, road centroid at the origin, sea level at y=0):
@@ -25,7 +25,7 @@ from pathlib import Path
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
-LAP_M = 3494.0
+LAP_M = 3492.0   # Seafoam, start/finish line to line (lead-in removed by the importer)
 CM = 0.01
 WATER_MARGIN = 2.5     # the lowest point of the road sits this far above the sea
 CELL = 4.0             # terrain grid spacing, metres
@@ -174,7 +174,7 @@ def main():
     print(f"lap length after smoothing: {lap_len:.1f} m, {len(dense)} points, "
           f"elevation {dense[:,1].min():.1f}..{dense[:,1].max():.1f} m")
     if LAGOON_AT_M is None:
-        LAGOON_AT_M = float(np.argmin(dense[:, 1])) if "seafoam" not in str(GHOST) else 2600.0
+        LAGOON_AT_M = float(np.argmin(dense[:, 1])) if "seafoam" not in str(GHOST) else 2550.0
     li = int(LAGOON_AT_M) % len(dense)
     lagoon_c = (dense[li, 0], dense[li, 2])
     # Direction from the island's middle out through the lagoon point = toward the open sea.
