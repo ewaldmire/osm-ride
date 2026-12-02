@@ -4,6 +4,7 @@ render_mode cull_disabled;
 #include "res://shaders/common.gdshaderinc"
 
 uniform bool use_ground_tex = false;
+uniform bool cheap = false;   // phones: one noise lookup instead of a dozen per pixel
 uniform sampler2D ground_tex : source_color, filter_linear;
 uniform vec4 ground_rect = vec4(0.0, 0.0, 1.0, 1.0);   // x0, z0, width, depth in metres
 uniform vec3 outside_color : source_color = vec3(0.35, 0.33, 0.22);
@@ -18,10 +19,10 @@ void vertex() {
 
 void fragment() {
 	vec2 p = wpos.xz;
-	float macro = fbm2(p * 0.006);
-	float mid = fbm2(p * 0.05);
 	float fine = vnoise(p * 1.7);
-	float micro = vnoise(p * 9.0);
+	float macro = cheap ? 0.5 : fbm2(p * 0.006);
+	float mid = cheap ? fine : fbm2(p * 0.05);
+	float micro = cheap ? 0.5 : vnoise(p * 9.0);
 	float slope = 1.0 - wnorm.y;
 
 	vec3 grass_a = vec3(0.13, 0.24, 0.06);

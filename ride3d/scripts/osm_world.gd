@@ -65,6 +65,7 @@ func _skirt() -> void:
 	plane.size = Vector2(16000, 16000)
 	var mat := ShaderMaterial.new()
 	mat.shader = load("res://shaders/terrain.gdshader")
+	mat.set_shader_parameter("cheap", main.is_mobile)
 	mat.set_shader_parameter("use_ground_tex", true)
 	mat.set_shader_parameter("ground_rect", Vector4(1e6, 1e6, 1, 1))
 	mat.set_shader_parameter("outside_color", Vector3(0.44, 0.38, 0.25))
@@ -100,6 +101,7 @@ func _ribbon(st: SurfaceTool, pts: Array, w: float, lift: float) -> void:
 func _road_mat(kind: int, markings: int) -> ShaderMaterial:
 	var m := ShaderMaterial.new()
 	m.shader = load("res://shaders/road.gdshader")
+	m.set_shader_parameter("cheap", main.is_mobile)
 	m.set_shader_parameter("surface_kind", kind)
 	m.set_shader_parameter("markings", markings)
 	return m

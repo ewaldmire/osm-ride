@@ -5,7 +5,8 @@ render_mode cull_disabled;
 
 // UV.x: 0..1 across the road (left to right), UV.y: metres along the route.
 uniform int surface_kind = 0; // 0 asphalt, 1 timber deck, 2 concrete
-uniform int markings = 1;     // asphalt: 1 = edge lines + centre dashes, 0 = none (curb & gutter instead)
+uniform int markings = 1;
+uniform bool cheap = false;     // asphalt: 1 = edge lines + centre dashes, 0 = none (curb & gutter instead)
 
 varying vec3 wpos;
 
@@ -22,7 +23,7 @@ void fragment() {
 	float v = UV.y;
 	if (surface_kind == 0) {
 		float n = vnoise(wpos.xz * 9.0) * 0.5 + vnoise(wpos.xz * 45.0) * 0.5;
-		float patch = smoothstep(0.62, 0.8, fbm2(wpos.xz * 0.08));
+		float patch = cheap ? 0.0 : smoothstep(0.62, 0.8, fbm2(wpos.xz * 0.08));
 		vec3 asphalt = mix(vec3(0.115, 0.115, 0.12), vec3(0.085, 0.085, 0.09), patch) * (0.75 + 0.5 * n);
 		float wear = exp(-pow((u - 0.30) * 11.0, 2.0)) + exp(-pow((u - 0.70) * 11.0, 2.0));
 		asphalt *= 1.0 - wear * 0.10;

@@ -7,6 +7,7 @@ uniform vec3 base_color : source_color = vec3(0.18, 0.34, 0.10);
 uniform float sway = 1.0;
 uniform float crown_height = 6.0;
 uniform float lump = 0.0;
+uniform bool cheap = false;
 
 varying vec3 wpos;
 varying float local_h;
@@ -29,7 +30,7 @@ void vertex() {
 }
 
 void fragment() {
-	float n = vnoise3(wpos * 1.4) * 0.55 + vnoise3(wpos * 4.5) * 0.45;
+	float n = cheap ? vnoise3(wpos * 1.4) : vnoise3(wpos * 1.4) * 0.55 + vnoise3(wpos * 4.5) * 0.45;
 	vec3 c = base_color * (0.75 + 0.5 * tint.r);
 	c = mix(c, c * vec3(1.25, 1.1, 0.7), tint.g * 0.6);
 	c *= 0.6 + 0.65 * n;

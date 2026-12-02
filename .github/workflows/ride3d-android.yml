@@ -91,6 +91,7 @@ jobs:
           sed -i "s/^version\/code=.*/version\/code=${{ steps.version.outputs.code }}/" export_presets.cfg
           sed -i "s/^version\/name=.*/version\/name=\"${{ steps.version.outputs.name }}\"/" export_presets.cfg
           mkdir -p build
+          echo "${{ steps.version.outputs.name }}" > version.txt   # shown in the app
           ~/godot/godot --headless --path . --import || true
           ~/godot/godot --headless --path . --export-release "Android" build/osm-ride-3d.apk
           test -s build/osm-ride-3d.apk

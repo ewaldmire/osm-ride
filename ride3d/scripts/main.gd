@@ -194,7 +194,8 @@ func curvature_right_at(d: float) -> float:
 func _ready() -> void:
 	rng.seed = 42
 	# --as-mobile: exercise the phone code path on a desktop (for testing without a device)
-	is_mobile = OS.has_feature("mobile") or "--as-mobile" in OS.get_cmdline_user_args()
+	is_mobile = OS.has_feature("mobile") or OS.get_name() in ["Android", "iOS"] \
+			or "--as-mobile" in OS.get_cmdline_user_args()
 	# Eafoamsay Ircuitcay (res://data/) rides a real Zwift route so riders on the real Zwift
 	# client can see us; fall back to Central Park if it's missing.
 	if not FileAccess.file_exists("res://data/route.json"):
@@ -303,6 +304,7 @@ func _build_environment() -> void:
 	var sky := Sky.new()
 	var sky_mat := ShaderMaterial.new()
 	sky_mat.shader = load("res://shaders/sky.gdshader")
+	sky_mat.set_shader_parameter("cheap", is_mobile)
 	sky.sky_material = sky_mat
 	sky.radiance_size = Sky.RADIANCE_SIZE_256
 	env.sky = sky
@@ -384,6 +386,7 @@ func _build_terrain() -> void:
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 	var mat := ShaderMaterial.new()
 	mat.shader = load("res://shaders/terrain.gdshader")
+	mat.set_shader_parameter("cheap", is_mobile)
 	if not osm_data.is_empty():
 		var g: Dictionary = osm_data["ground"]
 		# PNG bytes under a neutral extension so the exporter ships them as-is
@@ -465,9 +468,11 @@ func _build_road() -> void:
 		v = v1
 	var road_mat := ShaderMaterial.new()
 	road_mat.shader = load("res://shaders/road.gdshader")
+	road_mat.set_shader_parameter("cheap", is_mobile)
 	road_mat.set_shader_parameter("surface_kind", 0)
 	var deck_mat := ShaderMaterial.new()
 	deck_mat.shader = road_mat.shader
+	deck_mat.set_shader_parameter("cheap", is_mobile)
 	deck_mat.set_shader_parameter("surface_kind", 1)
 	var verge_mat := StandardMaterial3D.new()
 	verge_mat.albedo_color = Color(0.36, 0.35, 0.28)
@@ -753,6 +758,7 @@ func _tree_mesh(kind: int) -> ArrayMesh:
 	mesh.surface_set_material(0, tm)
 	var fm := ShaderMaterial.new()
 	fm.shader = load("res://shaders/foliage.gdshader")
+	fm.set_shader_parameter("cheap", is_mobile)
 	fm.set_shader_parameter("base_color", Vector3(crown_col.r, crown_col.g, crown_col.b))
 	fm.set_shader_parameter("crown_height", 6.5 if kind != 3 else 1.2)
 	fm.set_shader_parameter("sway", 0.3 if kind == 3 else 1.0)
@@ -1261,6 +1267,7 @@ func _build_hud() -> void:
 	var help := _label(layer, "W/S speed   C camera   T trainer   right-drag orbit   wheel zoom", Vector2(22, 860), 18, Color(1, 1, 1, 0.75))
 	help.visible = not is_mobile
 	fps_label = _label(layer, "", Vector2(22, 830), 18, Color(1, 1, 1, 0.75))
+	_label(layer, "build " + _build_version(), Vector2(22, 806), 14, Color(1, 1, 1, 0.45))
 	fps_label.visible = is_mobile
 	_build_touch_ui(layer)
 	help.name = "Help"
@@ -1475,6 +1482,11 @@ func _save_server_fields() -> void:
 
 
 ## Start screen: choose the world, then ride offline or connect. Nothing connects by itself.
+func _build_version() -> String:
+	var v := FileAccess.get_file_as_string("res://version.txt").strip_edges()
+	return v if not v.is_empty() else "dev"
+
+
 func _start_menu() -> String:
 	var layer := CanvasLayer.new()
 	add_child(layer)
@@ -1483,6 +1495,7 @@ func _start_menu() -> String:
 	bg.size = Vector2(1600, 900)
 	layer.add_child(bg)
 	_label(layer, "Open Ride", Vector2(410, 50), 64, Color(1.0, 0.55, 0.15))
+	_label(layer, "build " + _build_version(), Vector2(1160, 80), 20, Color(1, 1, 1, 0.5))
 	_build_server_panel(layer, true)
 	for a in OS.get_cmdline_user_args():   # test hook: --menu-choice=offline|online
 		if a.begins_with("--menu-choice="):
