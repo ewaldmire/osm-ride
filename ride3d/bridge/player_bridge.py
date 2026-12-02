@@ -126,12 +126,14 @@ async def main() -> int:
         return float(latest["d"]), float(latest["v"]), int(latest["p"]), float(latest["c"])
 
     last_report = 0.0
+    first, last = cfg.get("player_first", ""), cfg.get("player_last", "")
+    my_name = f"{first} {last}".strip() or cfg["player_username"].split("@")[0]
 
     def on_tick(tick) -> None:
         nonlocal last_report
         riders = [{"id": o.rider_id, "name": names.get(o.rider_id), "x": o.x, "y": o.y_altitude, "z": o.z,
                    "distance": o.distance_m, "power": o.power} for o in tick.others]
-        out.sendto(json.dumps({"t": time.time(), "riders": riders}).encode(), dest)
+        out.sendto(json.dumps({"t": time.time(), "me": my_name, "riders": riders}).encode(), dest)
         if time.time() - last_report > 10:
             last_report = time.time()
             print(f"{time.strftime('%H:%M:%S')} player at {tick.distance_m:.0f} m, "

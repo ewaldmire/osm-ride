@@ -82,6 +82,7 @@ var live_out := PacketPeerUDP.new()   # our position -> player_bridge.py
 var live_out_port := 47002  # --out-port=N    (our position to the bridge)
 var start_dist := -1.0      # --start=metres along the route
 var live_send_t := 0.0
+var my_name := "You"   # replaced by the account name the bridge rides as
 var live_by_id := {}
 var live_last_packet := -100.0
 var roster_text: RichTextLabel
@@ -806,7 +807,7 @@ func _build_grass() -> void:
 
 func _spawn_riders() -> void:
 	var roster := [
-		["Mr E", Color(0.95, 0.35, 0.05), Color(0.1, 0.1, 0.12), Color(0.95, 0.95, 0.95), 0.0, PLAYER_LANE],
+		["You", Color(0.95, 0.35, 0.05), Color(0.1, 0.1, 0.12), Color(0.95, 0.95, 0.95), 0.0, PLAYER_LANE],
 		["Thor", Color(0.80, 0.08, 0.10), Color(0.75, 0.75, 0.78), Color(0.2, 0.2, 0.22), 7.0, 2.3],
 		["Pietro", Color(0.20, 0.55, 0.95), Color(0.95, 0.95, 0.95), Color(0.85, 0.85, 0.9), 13.5, 1.1],
 		["Wanda", Color(0.70, 0.05, 0.25), Color(0.15, 0.15, 0.15), Color(0.6, 0.05, 0.2), 2.2, -0.2],
@@ -818,7 +819,7 @@ func _spawn_riders() -> void:
 		roster = roster.slice(0, 1)   # only the local player; everyone else comes from zoffline
 	for r in roster:
 		var c := Cyclist.new()
-		c.display_name = "" if r[0] == "Mr E" else r[0]
+		c.display_name = "" if r[0] == "You" else r[0]
 		c.jersey = r[1]
 		c.frame_color = r[2]
 		c.helmet_color = r[3]
@@ -907,6 +908,8 @@ func _poll_live() -> void:
 		if typeof(data) != TYPE_DICTIONARY or not data.has("riders"):
 			continue
 		live_last_packet = elapsed
+		if data.has("me"):
+			my_name = str(data["me"])
 		for rd in data["riders"]:
 			_apply_live(rd)
 	# Drop riders zoffline stopped reporting.
@@ -1275,7 +1278,7 @@ func _update_roster() -> void:
 		rows.append([gap, r])
 	rows.sort_custom(func(a, b): return a[0] > b[0])
 	if follow_name == "":
-		lines.append("[color=#%s]●[/color]  Mr E (you)" % (riders[0]["color"] as Color).to_html(false))
+		lines.append("[color=#%s]●[/color]  %s (you)" % [(riders[0]["color"] as Color).to_html(false), my_name])
 	for row in rows:
 		var r: Dictionary = row[1]
 		var extra := "   %+d m" % int(row[0])
