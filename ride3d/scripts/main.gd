@@ -172,7 +172,9 @@ func _ready() -> void:
 	rng.seed = 42
 	# --as-mobile: exercise the phone code path on a desktop (for testing without a device)
 	is_mobile = OS.has_feature("mobile") or "--as-mobile" in OS.get_cmdline_user_args()
-	if is_mobile:
+	# The Seafoam island is built locally from your own Zwift recording (tools/
+	# import_zwift_ride.sh) and isn't in the repo; without it, start in Central Park.
+	if is_mobile or not FileAccess.file_exists("res://data/route.json"):
 		world_dir = "res://worlds/central_park/"
 		DisplayServer.screen_set_keep_on(true)
 		Engine.max_fps = 30   # steady 30 beats a 60 that thermal-throttles mid-workout
@@ -817,12 +819,12 @@ func _build_grass() -> void:
 func _spawn_riders() -> void:
 	var roster := [
 		["You", Color(0.95, 0.35, 0.05), Color(0.1, 0.1, 0.12), Color(0.95, 0.95, 0.95), 0.0, PLAYER_LANE],
-		["Thor", Color(0.80, 0.08, 0.10), Color(0.75, 0.75, 0.78), Color(0.2, 0.2, 0.22), 7.0, 2.3],
-		["Pietro", Color(0.20, 0.55, 0.95), Color(0.95, 0.95, 0.95), Color(0.85, 0.85, 0.9), 13.5, 1.1],
-		["Wanda", Color(0.70, 0.05, 0.25), Color(0.15, 0.15, 0.15), Color(0.6, 0.05, 0.2), 2.2, -0.2],
-		["Sam", Color(0.10, 0.55, 0.30), Color(0.9, 0.9, 0.2), Color(0.95, 0.95, 0.95), -9.0, 2.4],
-		["Rhodey", Color(0.25, 0.25, 0.28), Color(0.85, 0.1, 0.1), Color(0.3, 0.3, 0.32), 20.0, 1.8],
-		["Scott", Color(0.95, 0.80, 0.10), Color(0.1, 0.3, 0.8), Color(0.1, 0.1, 0.1), -14.0, 1.2],
+		["Alex", Color(0.80, 0.08, 0.10), Color(0.75, 0.75, 0.78), Color(0.2, 0.2, 0.22), 7.0, 2.3],
+		["Blair", Color(0.20, 0.55, 0.95), Color(0.95, 0.95, 0.95), Color(0.85, 0.85, 0.9), 13.5, 1.1],
+		["Casey", Color(0.70, 0.05, 0.25), Color(0.15, 0.15, 0.15), Color(0.6, 0.05, 0.2), 2.2, -0.2],
+		["Drew", Color(0.10, 0.55, 0.30), Color(0.9, 0.9, 0.2), Color(0.95, 0.95, 0.95), -9.0, 2.4],
+		["Emery", Color(0.25, 0.25, 0.28), Color(0.85, 0.1, 0.1), Color(0.3, 0.3, 0.32), 20.0, 1.8],
+		["Finley", Color(0.95, 0.80, 0.10), Color(0.1, 0.3, 0.8), Color(0.1, 0.1, 0.1), -14.0, 1.2],
 	]
 	if live_mode:
 		roster = roster.slice(0, 1)   # only the local player; everyone else comes from zoffline
@@ -832,7 +834,7 @@ func _spawn_riders() -> void:
 		c.jersey = r[1]
 		c.frame_color = r[2]
 		c.helmet_color = r[3]
-		c.jersey_accent = Color(0.97, 0.97, 0.97) if r[0] != "Rhodey" else Color(0.85, 0.1, 0.1)
+		c.jersey_accent = Color(0.97, 0.97, 0.97) if r[0] != "Emery" else Color(0.85, 0.1, 0.1)
 		c.skin = [Color(0.86, 0.66, 0.53), Color(0.55, 0.38, 0.27), Color(0.72, 0.52, 0.40)][riders.size() % 3]
 		c.crank = rng.randf() * TAU
 		c.cadence = 84.0 + rng.randf() * 10.0

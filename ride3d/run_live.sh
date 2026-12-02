@@ -2,7 +2,7 @@
 # Live mode: start the zoffline bridge (and the bot pack with --bots), then the Godot client.
 #   ./run_live.sh                      ride locally, live riders from zoffline around you
 #   ./run_live.sh --bots               ...and start the osm-ride bot pack too
-#   ./run_live.sh --follow=Rogers      spectate a live rider (name match, case-insensitive)
+#   ./run_live.sh --follow=<name>      spectate a live rider (name match, case-insensitive)
 #   ./run_live.sh --player --world=central_park   ride on zoffline yourself, on our own world
 # Closing the Godot window stops the bridge (and the bots it started).
 DIR="$(cd "$(dirname "$0")" && pwd)"
