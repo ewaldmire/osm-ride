@@ -28,7 +28,7 @@ import urllib3
 
 from osm_ride_linux.zwift.proto import profile_pb2
 from osm_ride_linux.zwift.ride_driver import RideDriver
-from osm_ride_linux.zwift.xyz_route import WorldRoute
+from osm_ride_linux.zwift.xyz_route import WorldRoute, XyzRoute
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 HERE = Path(__file__).resolve().parent
@@ -99,7 +99,12 @@ async def main() -> int:
     cfg_path = Path(args[0]) if args else HERE / "config.json"
     cfg = json.loads(cfg_path.read_text())
     world = cfg.get("world", "central_park")
-    route = WorldRoute(HERE.parent / "worlds" / world / "route.json")
+    if world == "seafoam":
+        # Zwift's Watopia (course 6): ride the recorded Seafoam route with its real road
+        # fields so real Zwift clients draw us on the road.
+        route, course = XyzRoute(), None
+    else:
+        route, course = WorldRoute(HERE.parent / "worlds" / world / "route.json"), int(cfg.get("course", 250))
     if "--publish-profile" in sys.argv:
         # One-time setup per account (profiles persist on the server). Not done on every
         # start: a separate login right before the live session left zoffline ignoring the
@@ -154,9 +159,9 @@ async def main() -> int:
         base_url=cfg["base_url"], username=cfg["player_username"], password=cfg["player_password"],
         first_name=cfg.get("player_first", "Player"), last_name=cfg.get("player_last", ""),
         route=route, tcp_port_override=cfg.get("tcp_port_override"), tick_seconds=0.5,
-        course=int(cfg.get("course", 250)), position_source=position,
+        course=course, position_source=position,
     )
-    print(f"riding {world} on course {cfg.get('course', 250)} as {cfg['player_username']}", flush=True)
+    print(f"riding {world} on course {course if course is not None else '6 (Watopia)'} as {cfg['player_username']}", flush=True)
     await driver.run(on_tick)
     return 0
 
