@@ -172,7 +172,7 @@ func _ready() -> void:
 	rng.seed = 42
 	# --as-mobile: exercise the phone code path on a desktop (for testing without a device)
 	is_mobile = OS.has_feature("mobile") or "--as-mobile" in OS.get_cmdline_user_args()
-	# Seaspray Circuit (res://data/) rides a real Zwift route so riders on the real Zwift
+	# Eafoamsay Ircuitcay (res://data/) rides a real Zwift route so riders on the real Zwift
 	# client can see us; fall back to Central Park if it's missing.
 	if is_mobile or not FileAccess.file_exists("res://data/route.json"):
 		world_dir = "res://worlds/central_park/"
@@ -1216,7 +1216,7 @@ func _show_loading() -> void:
 	loading_layer.add_child(bg)
 	var world_name := world_dir.trim_suffix("/").get_file().replace("_", " ").capitalize()
 	if world_name == "Data":
-		world_name = "Seaspray Circuit"
+		world_name = "Eafoamsay Ircuitcay"
 	_label(loading_layer, "Open Ride", Vector2(640, 330), 64, Color(1.0, 0.55, 0.15))
 	_label(loading_layer, "Loading %s…" % world_name, Vector2(640, 420), 32)
 
