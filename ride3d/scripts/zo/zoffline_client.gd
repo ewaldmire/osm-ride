@@ -293,7 +293,14 @@ func _fetch_name(id: int) -> void:
 			if PB.get_int(p, 1) == id:
 				var first := PB.get_string(p, 4)
 				var last := PB.get_string(p, 5)
-				_names[id] = ("%s. %s" % [first.left(1), last]) if not last.is_empty() else first
+				first = first.strip_edges()
+				last = last.strip_edges()
+				if not first.is_empty() and not last.is_empty():
+					_names[id] = "%s. %s" % [first.left(1), last]
+				else:
+					_names[id] = first + last   # zoffline's ghosts have only a last name ("2 days ago")
+				if _names[id].is_empty():
+					_names[id] = "Rider %d" % id
 	if not _names.has(id):
 		_names[id] = "Rider %d" % id
 

@@ -207,6 +207,7 @@ func _ready() -> void:
 		if a.begins_with("--settings="):
 			settings_path = "user://%s.cfg" % a.substr(11)
 	settings.load(settings_path)
+	cam_mode = clampi(int(settings.get_value("prefs", "camera", 0)), 0, CAM_MODES.size() - 1)
 	match str(settings.get_value("server", "world", "")):
 		"central_park":
 			world_dir = "res://worlds/central_park/"
@@ -295,6 +296,8 @@ func _ready() -> void:
 		server_status.text = t
 		_show_toast(t)
 		print("zoffline: ", t))
+	if bool(settings.get_value("prefs", "test_trainer", false)) and not trainer.connected:
+		_toggle_trainer()   # it was on last time
 	if settings.get_value("server", "autoconnect", false):   # test hook
 		settings.set_value("server", "autoconnect", false)
 		settings.save(settings_path)
@@ -1213,8 +1216,7 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
 		match event.keycode:
 			KEY_C:
-				cam_mode = (cam_mode + 1) % CAM_MODES.size()
-				cam_snap = true
+				_cycle_camera()
 			KEY_W:
 				target_speed = minf(target_speed + 1.0, 20.0)
 			KEY_S:
@@ -1484,6 +1486,7 @@ func _build_server_panel(layer: CanvasLayer, start_screen := false) -> void:
 		e.text = str(settings.get_value("server", row[0], default_val))
 		server_panel.add_child(e)
 		server_fields[row[0]] = e
+		e.text_changed.connect(func(_t: String): _save_server_fields(false))
 		yy += 62.0
 	_label(server_panel, "World", Vector2(30, yy + 8), 22, Color(1, 1, 1, 0.85))
 	world_select = OptionButton.new()
@@ -1494,6 +1497,7 @@ func _build_server_panel(layer: CanvasLayer, start_screen := false) -> void:
 	world_select.add_item("Central Park (our own world)")
 	world_select.selected = 1 if world_dir.contains("central_park") else 0
 	world_select.disabled = not FileAccess.file_exists("res://data/route.json")
+	world_select.item_selected.connect(func(_i: int): _save_server_fields(false))
 	server_panel.add_child(world_select)
 	server_status = _label(server_panel, "Not connected", Vector2(30, yy + 72), 22, Color(0.75, 0.85, 1.0))
 	if start_screen:
@@ -1511,11 +1515,20 @@ func _on_disconnect_pressed() -> void:
 	server_status.text = "Disconnected"
 
 
-func _save_server_fields() -> void:
+func _save_server_fields(world_too := true) -> void:
 	for k in server_fields:
 		settings.set_value("server", k, (server_fields[k] as LineEdit).text.strip_edges())
-	settings.set_value("server", "world", "central_park" if world_select.selected == 1 else "eafoamsay")
-	settings.save(settings_path)
+	# in the ride, the world picker only takes effect on Connect (which reloads), so save it then
+	if world_too or not world_ready:
+		settings.set_value("server", "world", "central_park" if world_select.selected == 1 else "eafoamsay")
+	_save_settings()
+
+
+func _save_settings() -> void:
+	var err := settings.save(settings_path)
+	if err != OK:
+		push_warning("could not save settings: %s" % error_string(err))
+		_show_toast("Couldn't save settings (%s)" % error_string(err))
 
 
 ## Start screen: choose the world, then ride offline or connect. Nothing connects by itself.
@@ -1606,6 +1619,8 @@ func _go_live() -> void:
 func _cycle_camera() -> void:
 	cam_mode = (cam_mode + 1) % CAM_MODES.size()
 	cam_snap = true
+	settings.set_value("prefs", "camera", cam_mode)
+	_save_settings()
 
 
 func _toggle_trainer() -> void:
@@ -1620,6 +1635,8 @@ func _toggle_trainer() -> void:
 		trainer.connect_trainer()
 		b.text = "Disconnect"
 		trainer_status.text = "Test trainer connected"
+	settings.set_value("prefs", "test_trainer", trainer.connected)
+	_save_settings()
 
 
 func _update_hud() -> void:
