@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-feature
         android:name="android.hardware.bluetooth_le"
@@ -26,7 +27,7 @@
         android:name=".OsmRideApp"
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
-        android:label="@string/app_name"
+        android:label="${appLabel}"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.OsmRide">
@@ -83,6 +84,19 @@
         </activity>
 
         <!--
+          The 3D ride view (Godot, ride3d/). Its own process: Godot runs one engine per process
+          and can't restart after shutting down, so each 3D ride gets a fresh one. Landscape only:
+          Godot doesn't support live orientation changes.
+        -->
+        <activity
+            android:name=".ride3d.Ride3dActivity"
+            android:exported="false"
+            android:process=":ride3d"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
+
+        <!--
           specialUse rather than connectedDevice: on Android 14+, connectedDevice-type foreground
           services require BLUETOOTH_CONNECT (or similar) to be actually granted at
           startForeground() time, not just declared — which crashed ride start when using the
@@ -105,7 +119,10 @@
             android:grantUriPermissions="true">
             <meta-data
                 android:name="android.support.FILE_PROVIDER_PATHS"
-                android:resource="@xml/file_paths" />
+                android:resource="@xml/file_paths"
+                tools:replace="android:resource" />
+            <!-- tools:replace: the Godot library (3D ride view) declares this same provider with
+                 broader paths; the app's own narrower ones are all either side needs. -->
         </provider>
 
     </application>

@@ -13,8 +13,10 @@ const U8 := 0x02
 const U16 := 0x84
 const U32 := 0x86
 const U32Z := 0x8C
+const S32 := 0x85
 
-const SIZES := {ENUM: 1, U8: 1, U16: 2, U32: 4, U32Z: 4}
+const SIZES := {ENUM: 1, U8: 1, U16: 2, U32: 4, U32Z: 4, S32: 4}
+const SEMICIRCLES := 2147483648.0 / 180.0
 
 var _data := PackedByteArray()
 var _defs := {}   # local type -> [[field_num, base_type], ...]
@@ -59,8 +61,11 @@ func _message(local: int, values: Array) -> void:
 	for i in fields.size():
 		var bt: int = fields[i][1]
 		var size: int = SIZES[bt]
-		var maxv := (1 << (8 * size)) - 1
-		var v: int = clampi(int(values[i]), 0, maxv - 1)   # all-ones means "invalid" in FIT
+		var v: int
+		if bt == S32:
+			v = clampi(int(values[i]), -2147483647, 2147483647)   # 0x7FFFFFFF+1 means "invalid"
+		else:
+			v = clampi(int(values[i]), 0, (1 << (8 * size)) - 2)   # all-ones means "invalid"
 		_put(v, size)
 
 
@@ -80,10 +85,26 @@ func build(samples: Array, summary: Dictionary) -> PackedByteArray:
 	_define(1, 21, [[253, U32], [0, ENUM], [1, ENUM]])
 	_message(1, [start, 0, 0])
 	# records
-	_define(2, 20, [[253, U32], [5, U32], [6, U16], [7, U16], [4, U8], [2, U16]])
+	var has_pos: bool = not samples.is_empty() and (samples[0] as Dictionary).has("lat")
+	var has_hr := false
 	for s in samples:
-		_message(2, [fit_time(s["t"]), roundi(float(s["dist"]) * 100.0), roundi(float(s["speed"]) * 1000.0),
-			roundi(float(s["power"])), roundi(float(s["cadence"])), roundi((float(s["alt"]) + 500.0) * 5.0)])
+		if int(s.get("hr", 0)) > 0:
+			has_hr = true
+			break
+	var rec_fields := [[253, U32], [5, U32], [6, U16], [7, U16], [4, U8], [2, U16]]
+	if has_pos:
+		rec_fields += [[0, S32], [1, S32]]
+	if has_hr:
+		rec_fields += [[3, U8]]
+	_define(2, 20, rec_fields)
+	for s in samples:
+		var vals := [fit_time(s["t"]), roundi(float(s["dist"]) * 100.0), roundi(float(s["speed"]) * 1000.0),
+			roundi(float(s["power"])), roundi(float(s["cadence"])), roundi((float(s["alt"]) + 500.0) * 5.0)]
+		if has_pos:
+			vals += [roundi(float(s["lat"]) * SEMICIRCLES), roundi(float(s["lon"]) * SEMICIRCLES)]
+		if has_hr:
+			vals.append(clampi(int(s.get("hr", 0)), 0, 254))
+		_message(2, vals)
 	_message(1, [stop, 0, 4])   # timer stop_all
 	# lap
 	_define(3, 19, [[253, U32], [2, U32], [7, U32], [8, U32], [9, U32], [0, ENUM], [1, ENUM],

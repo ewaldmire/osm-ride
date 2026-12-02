@@ -17,7 +17,13 @@ const PLAYER_LANE := 1.4
 var world_dir := "res://data/"   # --world=<name> loads res://worlds/<name>/
 const TestTrainer = preload("res://scripts/test_trainer.gd")
 const FitWriter = preload("res://scripts/fit_writer.gd")
-var trainer = TestTrainer.new()
+const HostTrainer = preload("res://scripts/host_trainer.gd")
+const FALLBACK_LATLON := Vector2(-11.64, 166.95)   # worlds with no real place: a spot in the Pacific
+
+## The host Android app (Oath Strong) when we run inside it, else null.
+var host_app: Object = Engine.get_singleton("OathStrong") if Engine.has_singleton("OathStrong") else null
+var geo_origin := FALLBACK_LATLON
+var trainer = TestTrainer.new()   # replaced by HostTrainer inside Oath Strong
 var is_mobile := false
 var ground_texture: Texture2D
 var world_ready := false
@@ -141,6 +147,9 @@ var live_status: Label
 func _load_data() -> void:
 	var route = JSON.parse_string(FileAccess.get_file_as_string(world_dir + "route.json"))
 	lap_len = route["lap_length"]
+	geo_origin = FALLBACK_LATLON
+	if route.has("origin_latlon"):
+		geo_origin = Vector2(route["origin_latlon"][0], route["origin_latlon"][1])
 	if route.has("origin_m"):
 		live_origin = Vector2(route["origin_m"][0], route["origin_m"][1])
 	for p in route["points"]:
@@ -210,6 +219,9 @@ func curvature_right_at(d: float) -> float:
 # ---------------------------------------------------------------------------- world -------
 
 func _ready() -> void:
+	if host_app != null:
+		trainer = HostTrainer.new(host_app)
+		get_tree().quit_on_go_back = false   # the back button opens End ride instead
 	rng.seed = 42
 	# --as-mobile: exercise the phone code path on a desktop (for testing without a device)
 	is_mobile = OS.has_feature("mobile") or OS.get_name() in ["Android", "iOS"] \
@@ -998,11 +1010,14 @@ func _process(dt: float) -> void:
 	if not world_ready:
 		return
 	elapsed += dt
+	if host_app != null:
+		trainer.update(dt, grade_at(player_dist))   # polls the app; tells us whether a trainer is on
 	if trainer.connected:
 		# Real riding physics: trainer power accelerates the rider against air drag,
 		# rolling resistance and gravity on the current grade.
 		var g := grade_at(player_dist)
-		trainer.update(dt, g)
+		if host_app == null:
+			trainer.update(dt, g)
 		var v := maxf(player_speed, 0.5)
 		var drive: float = trainer.power * 0.97 / v
 		var resist := 0.5 * 1.2 * 0.32 * v * v + 0.004 * RIDER_MASS * 9.81 + RIDER_MASS * 9.81 * g
@@ -1421,10 +1436,12 @@ func _build_touch_ui(layer: CanvasLayer) -> void:
 	trainer_panel.visible = false
 	layer.add_child(trainer_panel)
 	_label(trainer_panel, "Trainer", Vector2(30, 20), 40, Color(1.0, 0.85, 0.3))
-	var note := _label(trainer_panel, "Bluetooth trainers are coming. For now you can ride\nwith a simulated test trainer: a virtual rider around\n200 W who pushes on climbs and surges now and then.",
+	var note := _label(trainer_panel, ("Your trainer and heart-rate strap come from Oath Strong:\npair them there (Profile > Devices). With none paired you\ncan ride with Oath Strong's simulated trainer."
+			if host_app != null else "Bluetooth trainers are coming. For now you can ride\nwith a simulated test trainer: a virtual rider around\n200 W who pushes on climbs and surges now and then."),
 			Vector2(30, 80), 22, Color(1, 1, 1, 0.85))
 	note.autowrap_mode = TextServer.AUTOWRAP_OFF
-	var connect_btn := _touch_button(trainer_panel, "Connect test trainer", Vector2(30, 210), Vector2(390, 80), _toggle_trainer)
+	var connect_btn := _touch_button(trainer_panel, "Use simulated trainer" if host_app != null else "Connect test trainer",
+			Vector2(30, 210), Vector2(390, 80), _toggle_trainer)
 	trainer_btn_label = Label.new()   # holds the button text state for _toggle_trainer
 	trainer_btn_label.set_meta("button", connect_btn)
 	_touch_button(trainer_panel, "Close", Vector2(450, 210), Vector2(180, 80), func(): trainer_panel.visible = false)
@@ -1645,6 +1662,15 @@ func _go_live() -> void:
 	me["color"] = c.jersey
 
 
+## Latitude/longitude of a point on the route: OSM worlds know their real origin; same
+## equirectangular projection as tools/build_osm_world.py (x east, z south, metres).
+func latlon_at(d: float) -> Vector2:
+	var p := route_at(d)
+	var ky := 111320.0
+	var kx := ky * cos(deg_to_rad(geo_origin.x))
+	return Vector2(geo_origin.x - p.z / ky, geo_origin.y + p.x / kx)
+
+
 func _world_name() -> String:
 	var n := world_dir.trim_suffix("/").get_file().replace("_", " ").capitalize()
 	return "Eafoamsay Ircuitcay" if n == "Data" else n
@@ -1669,7 +1695,10 @@ func _record(dt: float) -> void:
 	rec_last_alt = alt
 	if now >= rec_next:
 		rec_next = floorf(now) + 1.0
-		rec_samples.append({"t": floorf(now), "dist": ridden_m, "speed": player_speed, "power": pw, "cadence": cad, "alt": alt})
+		var ll := latlon_at(player_dist)
+		var hr: int = trainer.heart_rate if "heart_rate" in trainer else 0
+		rec_samples.append({"t": floorf(now), "dist": ridden_m, "speed": player_speed, "power": pw, "cadence": cad,
+			"alt": alt, "lat": ll.x, "lon": ll.y, "hr": hr})
 
 
 func _ride_summary() -> Dictionary:
@@ -1704,8 +1733,9 @@ func _on_end_pressed() -> void:
 	end_stats.text = "%s  ·  %s\n%s moving  ·  avg %s\navg %d W  ·  max %d W\nclimbed %s" % [
 		_world_name(), fmt_dist(float(s["dist"])), _fmt_time(float(s["moving_s"])), fmt_speed(float(s["avg_speed"])),
 		int(s["avg_power"]), int(s["max_power"]), _fmt_climb(float(s["ascent"]))]
-	end_status.text = ("Save sends the ride to your zoffline server (activity + ghost) and keeps\na copy on this device."
-			if zo.connected else "Save keeps a .fit file of the ride on this device.")
+	var where := "adds the ride to your Oath Strong activities" if host_app != null else "keeps a .fit file of the ride on this device"
+	end_status.text = ("Save sends the ride to your zoffline server (activity + ghost) and\n%s." % where
+			if zo.connected else "Save %s." % where)
 	(end_buttons[1] as Button).text = "Discard"
 	for b in end_buttons:
 		(b as Button).disabled = false
@@ -1737,7 +1767,8 @@ func _on_end_save() -> void:
 	if f:
 		f.store_buffer(fit)
 		f.close()
-	var msg := "Saved on this device." if local_ok else "Couldn't save a copy on this device."
+	var msg := ("Saved to your Oath Strong activities." if host_app != null else "Saved on this device.") if local_ok \
+			else "Couldn't save a copy on this device."
 	if zo.connected:
 		end_status.text = "Saving to zoffline…"
 		var course := 6 if zroute != null else OWN_COURSE
@@ -1746,13 +1777,32 @@ func _on_end_save() -> void:
 	end_status.text = msg
 	print("end ride: ", msg)
 	await get_tree().create_timer(2.5).timeout
+	if host_app != null and local_ok:
+		if zo.connected:
+			zo.disconnect_server()
+		host_app.rideFinished(ProjectSettings.globalize_path("user://rides/" + fname), "Open Ride - " + _world_name())
+		return
 	_leave_ride()
 
 
 func _leave_ride() -> void:
 	if zo.connected:
 		zo.disconnect_server()
+	if host_app != null:
+		host_app.closeRide()   # back to Oath Strong
+		return
 	get_tree().reload_current_scene()   # back to the start screen
+
+
+func _notification(what: int) -> void:
+	# Android back button: offer End ride (save/discard) rather than dropping the ride
+	if what == NOTIFICATION_WM_GO_BACK_REQUEST:
+		if not world_ready:
+			if host_app != null:
+				host_app.closeRide()
+			return
+		if end_panel != null and not end_panel.visible:
+			_on_end_pressed()
 
 
 func _cycle_camera() -> void:
@@ -1766,7 +1816,7 @@ func _toggle_trainer() -> void:
 	var b: Button = trainer_btn_label.get_meta("button")
 	if trainer.connected:
 		trainer.disconnect_trainer()
-		b.text = "Connect test trainer"
+		b.text = "Use simulated trainer" if host_app != null else "Connect test trainer"
 		trainer_status.text = "Not connected"
 		hud_cadence.text = ""
 		target_speed = player_speed
@@ -1791,7 +1841,7 @@ func _update_hud() -> void:
 		hud_power.text = "%d W" % int(trainer.power)
 		hud_cadence.text = "%d rpm" % int(trainer.cadence)
 		hud_speed.text = fmt_speed(player_speed)
-		trainer_status.text = "Test trainer connected  ·  %d W  ·  %d rpm" % [int(trainer.power), int(trainer.cadence)]
+		trainer_status.text = "%s  ·  %d W  ·  %d rpm" % ["Trainer connected" if host_app != null else "Test trainer connected", int(trainer.power), int(trainer.cadence)]
 	elif follow_r.is_empty():
 		hud_power.text = "%d W" % int(_physics_power(player_speed, g))
 		hud_speed.text = fmt_speed(player_speed)

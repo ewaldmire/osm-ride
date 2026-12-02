@@ -15,3 +15,6 @@ app/release/
 # local dev dependencies (pip --target)
 linux-client/.dev-deps/
 
+
+# Godot ride view pack, exported from ride3d/ at build time
+app/src/main/assets/ride3d.pck

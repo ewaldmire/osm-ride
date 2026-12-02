@@ -2,13 +2,9 @@ name: Open Ride 3D (Android pre-release)
 
 # Builds the Godot ride view (ride3d/) as an Android APK and publishes it as a GitHub
 # *pre-release* (tag ride3d-<date>), separate from the osm-ride app's own releases.
-# Only runs for the godot-ride-view branch when ride3d/ changes, or when started by hand.
+# Manual only now ("Run workflow"): pushes build the whole Oath Strong Dev app instead, which
+# includes this ride view (see oathstrong-dev.yml).
 on:
-  push:
-    branches: [godot-ride-view]
-    paths:
-      - "ride3d/**"
-      - ".github/workflows/ride3d-android.yml"
   workflow_dispatch: {}
 
 permissions:

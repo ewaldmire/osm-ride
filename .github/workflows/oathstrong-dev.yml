@@ -1,0 +1,98 @@
+name: Oath Strong Dev (Android pre-release)
+
+# The whole Oath Strong app with the 3D ride view (ride3d/, Godot) built in, as a separate
+# "Oath Strong Dev" app (applicationId com.ewaldmire.osmride.dev) that installs alongside the
+# real one. Published as a GitHub *pre-release* tagged oathstrong-dev-<date>. Only runs for the
+# godot-ride-view branch when the app or ride view changes, or when started by hand.
+on:
+  push:
+    branches: [godot-ride-view]
+    paths:
+      - "app/**"
+      - "ride3d/**"
+      - "build.gradle.kts"
+      - "settings.gradle.kts"
+      - "gradle/**"
+      - ".github/workflows/oathstrong-dev.yml"
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: oathstrong-dev
+  cancel-in-progress: true
+
+env:
+  GODOT_VERSION: "4.7.2"
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Cache Godot
+        uses: actions/cache@v4
+        with:
+          path: ~/godot
+          key: godot-${{ env.GODOT_VERSION }}-editor
+
+      - name: Install Godot
+        run: |
+          if [ ! -x ~/godot/godot ]; then
+            mkdir -p ~/godot && cd ~/godot
+            curl -sSL -o godot.zip "https://github.com/godotengine/godot-builds/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
+            unzip -q godot.zip && mv "Godot_v${GODOT_VERSION}-stable_linux.x86_64" godot && rm godot.zip
+          fi
+
+      - name: Compute version
+        id: version
+        run: |
+          echo "name=$(date -u +'%Y.%m.%d-%H%M')" >> "$GITHUB_OUTPUT"
+          echo "code=$(git rev-list --count HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Export the ride view pack into the app's assets
+        working-directory: ride3d
+        run: |
+          echo "${{ steps.version.outputs.name }}" > version.txt   # shown in the ride view
+          mkdir -p ../app/src/main/assets
+          ~/godot/godot --headless --path . --import || true
+          ~/godot/godot --headless --path . --export-pack "Android" ../app/src/main/assets/ride3d.pck
+          test -s ../app/src/main/assets/ride3d.pck
+          ls -la ../app/src/main/assets
+
+      - name: Build the APK
+        run: |
+          ./gradlew assembleRelease --no-daemon \
+            -PappIdSuffix=.dev "-PappLabel=Oath Strong Dev" -Pabis=arm64-v8a \
+            -PversionName=dev-${{ steps.version.outputs.name }} -PversionCode=${{ steps.version.outputs.code }}
+          mv app/build/outputs/apk/release/app-release.apk "oath-strong-dev-${{ steps.version.outputs.name }}.apk"
+          ls -la *.apk
+
+      - name: Publish pre-release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: oathstrong-dev-${{ steps.version.outputs.name }}
+          name: Oath Strong Dev ${{ steps.version.outputs.name }}
+          target_commitish: ${{ github.sha }}
+          prerelease: true
+          files: oath-strong-dev-${{ steps.version.outputs.name }}.apk
+          body: |
+            Oath Strong **Dev** build: the whole app plus the 3D ride view (zoffline client).
+            Installs as a separate app ("Oath Strong Dev") next to the real Oath Strong; its
+            activities, routes and paired devices are separate too.
+            Ride tab → **3D ride → Open**. Pair your trainer/HR strap in the Dev app first.
+            Map data © OpenStreetMap contributors (ODbL).
