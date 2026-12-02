@@ -332,3 +332,45 @@ func post_lap(segment_id: int, elapsed_ms: int, avg_power: int, weight_kg := 75.
 	var r: Array = await _http("/api/segment-results", _auth() + ["Content-Type: application/x-protobuf-lite"],
 			HTTPClient.METHOD_POST, res)
 	return r[0] and r[1] == 200
+
+
+## Save a finished ride like the real client: create the activity, then finish it with the
+## stats and FIT file. Finishing (PUT ?upload-to-strava=true) is what makes zoffline keep the
+## FIT, update power curves, save the ride as a ghost and pass it on to Strava etc. if set up.
+## Returns the new activity id, or 0 on failure.
+func save_activity(name: String, course_id: int, summary: Dictionary, fit: PackedByteArray) -> int:
+	var start_s := Time.get_datetime_string_from_unix_time(int(summary["start"])) + "Z"
+	var end_s := Time.get_datetime_string_from_unix_time(int(summary["end"])) + "Z"
+	var head := PackedByteArray()
+	PB.w_varint(head, 2, player_id)
+	PB.w_varint(head, 3, course_id)
+	PB.w_string(head, 4, name)
+	PB.w_string(head, 7, start_s)
+	var hdrs := _auth() + ["Content-Type: application/x-protobuf-lite", "Source: open-ride"]
+	var r: Array = await _http("/api/profiles/%d/activities" % player_id, hdrs, HTTPClient.METHOD_POST, head)
+	if not r[0] or r[1] != 200:
+		return 0
+	var parsed = JSON.parse_string((r[2] as PackedByteArray).get_string_from_utf8())
+	if typeof(parsed) != TYPE_DICTIONARY or not parsed.has("id"):
+		return 0
+	var id := int(parsed["id"])
+	var full := PackedByteArray()
+	PB.w_varint(full, 1, id)
+	full.append_array(head)
+	PB.w_string(full, 8, end_s)
+	PB.w_float(full, 9, float(summary["dist"]))
+	PB.w_float(full, 12, float(summary["avg_power"]))
+	PB.w_float(full, 13, float(summary["max_power"]))
+	PB.w_float(full, 14, float(summary["avg_cadence"]))
+	PB.w_float(full, 16, float(summary["avg_speed"]))
+	PB.w_float(full, 17, float(summary["max_speed"]))
+	PB.w_float(full, 18, float(summary["avg_power"]) * float(summary["moving_s"]) / 1000.0)   # kJ ~ kcal
+	PB.w_float(full, 19, float(summary["ascent"]))
+	PB.w_bytes(full, 24, fit)
+	PB.w_string(full, 25, "%s.fit" % start_s.replace(":", "-"))
+	PB.w_varint(full, 29, 0)   # cycling
+	PB.w_string(full, 31, end_s)
+	PB.w_varint(full, 40, int(float(summary["moving_s"]) * 1000.0))
+	r = await _http("/api/profiles/%d/activities/%d?upload-to-strava=true" % [player_id, id], hdrs,
+			HTTPClient.METHOD_PUT, full)
+	return id if r[0] and r[1] == 200 else 0

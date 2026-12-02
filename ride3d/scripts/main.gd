@@ -16,6 +16,7 @@ const PLAYER_LANE := 1.4
 
 var world_dir := "res://data/"   # --world=<name> loads res://worlds/<name>/
 const TestTrainer = preload("res://scripts/test_trainer.gd")
+const FitWriter = preload("res://scripts/fit_writer.gd")
 var trainer = TestTrainer.new()
 var is_mobile := false
 var ground_texture: Texture2D
@@ -101,6 +102,23 @@ var world_select: OptionButton
 var rideon_btn: Button
 var zo_send_t := 0.0
 var ridden_m := 0.0
+# ride recording (for End ride -> FIT file / zoffline activity)
+var rec_samples: Array = []
+var rec_start_unix := 0.0
+var rec_next := 0.0
+var rec_moving_s := 0.0
+var rec_energy := 0.0       # J
+var rec_cad_sum := 0.0
+var rec_max_power := 0.0
+var rec_max_speed := 0.0
+var rec_ascent := 0.0
+var rec_last_alt := NAN
+var end_panel: Panel
+var end_stats: Label
+var end_status: Label
+var end_buttons: Array = []
+var end_snapshot := {}
+var end_test_at := -1.0
 var lap_start_t := -1.0
 var lap_energy := 0.0
 var prev_lap_dist := -1.0
@@ -236,6 +254,8 @@ func _ready() -> void:
 			start_dist = float(a.substr(8))
 		elif a.begins_with("--world="):
 			world_dir = "res://worlds/%s/" % a.substr(8)
+		elif a.begins_with("--end-save-after="):
+			end_test_at = float(a.substr(17))
 		elif a.begins_with("--follow="):
 			follow_name = a.substr(9).to_lower()
 			live_mode = true
@@ -994,6 +1014,13 @@ func _process(dt: float) -> void:
 	player_dist = fposmod(player_dist + player_speed * dt, lap_len)
 	ridden_m += player_speed * dt
 	_lap_bookkeeping(dt)
+	if follow_name == "":
+		_record(dt)
+	if end_test_at > 0.0 and elapsed > end_test_at:   # test hook: --end-save-after=<s>
+		end_test_at = -1.0
+		_on_end_pressed()
+		if not "--end-show" in OS.get_cmdline_user_args():
+			_on_end_save()
 	if live_mode:
 		_poll_live()
 		live_send_t += dt
@@ -1381,6 +1408,8 @@ func _build_touch_ui(layer: CanvasLayer) -> void:
 	rideon_btn = _touch_button(layer, "Ride On", Vector2(1600 - 850, y), Vector2(185, 86), _give_rideon)
 	rideon_btn.visible = live_mode
 	_touch_button(layer, "Server", Vector2(1600 - 1040, y), Vector2(175, 86), func(): server_panel.visible = not server_panel.visible)
+	_touch_button(layer, "End ride", Vector2(1600 - 1250, y), Vector2(195, 86), _on_end_pressed)
+	_build_end_panel(layer)
 	_build_server_panel(layer)
 	rideon_toast = _label(layer, "", Vector2(560, 160), 34, Color(1.0, 0.75, 0.2))
 	rideon_toast.visible = false
@@ -1614,6 +1643,116 @@ func _go_live() -> void:
 	old.queue_free()
 	me["node"] = c
 	me["color"] = c.jersey
+
+
+func _world_name() -> String:
+	var n := world_dir.trim_suffix("/").get_file().replace("_", " ").capitalize()
+	return "Eafoamsay Ircuitcay" if n == "Data" else n
+
+
+func _record(dt: float) -> void:
+	var now := Time.get_unix_time_from_system()
+	if rec_start_unix == 0.0:
+		rec_start_unix = now
+		rec_next = now
+	var pw: float = trainer.power if trainer.connected else _physics_power(player_speed, grade_at(player_dist))
+	var cad: float = (trainer.cadence if trainer.connected else 88.0) if player_speed > 0.5 else 0.0
+	if player_speed > 0.5:
+		rec_moving_s += dt
+		rec_energy += pw * dt
+		rec_cad_sum += cad * dt
+	rec_max_power = maxf(rec_max_power, pw)
+	rec_max_speed = maxf(rec_max_speed, player_speed)
+	var alt := route_at(player_dist).y
+	if not is_nan(rec_last_alt) and alt > rec_last_alt:
+		rec_ascent += alt - rec_last_alt
+	rec_last_alt = alt
+	if now >= rec_next:
+		rec_next = floorf(now) + 1.0
+		rec_samples.append({"t": floorf(now), "dist": ridden_m, "speed": player_speed, "power": pw, "cadence": cad, "alt": alt})
+
+
+func _ride_summary() -> Dictionary:
+	var mv := maxf(rec_moving_s, 0.001)
+	return {"start": rec_start_unix, "end": Time.get_unix_time_from_system(), "moving_s": rec_moving_s,
+		"dist": ridden_m, "avg_speed": ridden_m / mv, "max_speed": rec_max_speed,
+		"avg_power": rec_energy / mv, "max_power": rec_max_power, "avg_cadence": rec_cad_sum / mv,
+		"ascent": rec_ascent}
+
+
+func _fmt_time(s: float) -> String:
+	var t := int(s)
+	return ("%d:%02d:%02d" % [t / 3600, (t / 60) % 60, t % 60]) if t >= 3600 else ("%d:%02d" % [t / 60, t % 60])
+
+
+func _build_end_panel(layer: CanvasLayer) -> void:
+	end_panel = _panel(Vector2(800 - 390, 150), Vector2(780, 560))
+	end_panel.visible = false
+	layer.add_child(end_panel)
+	_label(end_panel, "End ride", Vector2(30, 18), 40, Color(1.0, 0.85, 0.3))
+	end_stats = _label(end_panel, "", Vector2(30, 90), 28, Color(1, 1, 1, 0.95))
+	end_status = _label(end_panel, "", Vector2(30, 340), 22, Color(0.75, 0.85, 1.0))
+	end_buttons = [
+		_touch_button(end_panel, "Save", Vector2(30, 440), Vector2(220, 86), _on_end_save),
+		_touch_button(end_panel, "Discard", Vector2(270, 440), Vector2(220, 86), _on_end_discard),
+		_touch_button(end_panel, "Keep riding", Vector2(510, 440), Vector2(240, 86), func(): end_panel.visible = false)]
+
+
+func _on_end_pressed() -> void:
+	end_snapshot = {"summary": _ride_summary(), "samples": rec_samples.duplicate()}
+	var s: Dictionary = end_snapshot["summary"]
+	end_stats.text = "%s  ·  %s\n%s moving  ·  avg %s\navg %d W  ·  max %d W\nclimbed %s" % [
+		_world_name(), fmt_dist(float(s["dist"])), _fmt_time(float(s["moving_s"])), fmt_speed(float(s["avg_speed"])),
+		int(s["avg_power"]), int(s["max_power"]), _fmt_climb(float(s["ascent"]))]
+	end_status.text = ("Save sends the ride to your zoffline server (activity + ghost) and keeps\na copy on this device."
+			if zo.connected else "Save keeps a .fit file of the ride on this device.")
+	(end_buttons[1] as Button).text = "Discard"
+	for b in end_buttons:
+		(b as Button).disabled = false
+	end_panel.visible = true
+
+
+func _fmt_climb(m: float) -> String:
+	return ("%d ft" % roundi(m * 3.28084)) if imperial else ("%d m" % roundi(m))
+
+
+func _on_end_discard() -> void:
+	var b: Button = end_buttons[1]
+	if b.text == "Discard":
+		b.text = "Really?"   # second tap discards
+		return
+	_leave_ride()
+
+
+func _on_end_save() -> void:
+	for b in end_buttons:
+		(b as Button).disabled = true
+	var s: Dictionary = end_snapshot["summary"]
+	var samples: Array = end_snapshot["samples"]
+	var fit: PackedByteArray = FitWriter.new().build(samples, s)
+	var fname := "ride-%s.fit" % Time.get_datetime_string_from_unix_time(int(s["start"])).replace(":", "-")
+	DirAccess.make_dir_recursive_absolute("user://rides")
+	var f := FileAccess.open("user://rides/" + fname, FileAccess.WRITE)
+	var local_ok := f != null
+	if f:
+		f.store_buffer(fit)
+		f.close()
+	var msg := "Saved on this device." if local_ok else "Couldn't save a copy on this device."
+	if zo.connected:
+		end_status.text = "Saving to zoffline…"
+		var course := 6 if zroute != null else OWN_COURSE
+		var id: int = await zo.save_activity("Open Ride - " + _world_name(), course, s, fit)
+		msg = ("Saved to zoffline (activity %d). " % id if id > 0 else "Couldn't save to zoffline. ") + msg
+	end_status.text = msg
+	print("end ride: ", msg)
+	await get_tree().create_timer(2.5).timeout
+	_leave_ride()
+
+
+func _leave_ride() -> void:
+	if zo.connected:
+		zo.disconnect_server()
+	get_tree().reload_current_scene()   # back to the start screen
 
 
 func _cycle_camera() -> void:
